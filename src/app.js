@@ -51,7 +51,7 @@
    * Much more reliable on phones than frame-by-frame seeking (iOS/Android often never fire `seeked`).
    */
   async function playSample(v, times, onSample, onProgress) {
-    S.cancel = false; v.pause(); v.muted = true; v.playbackRate = 2;
+    S.cancel = false; v.pause(); v.muted = true; v.playbackRate = v.duration > 60 ? 2 : 1; // normal speed unless the video is long: fewer skipped frames
     try { v.currentTime = 0; } catch (e) { /* ignore */ }
     await new Promise((r) => setTimeout(r, 150));
     let i = 0, lastT = -1, lastMove = performance.now();
