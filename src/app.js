@@ -411,7 +411,7 @@
       buildStack(); ensureGeoDefaults();
       const g = resolveParams(); S.geo = Object.assign(S.geo || {}, { resolved: g });
       S.intra = B.computeIntra(S.stack, g.p); await tick();
-      S.seg = B.segment(S.stack, S.intra, g.p); S.sel = B.autoSelect(S.seg); S.sens = null; S.edit = { add: {}, del: {} }; S.undo = [];
+      S.seg = B.segment(S.stack, S.intra, g.p); S.sel = B.autoSelect(S.seg); S.sens = null; S.edit = { add: {}, del: {} }; S.undo = []; S.shift = null; S.ivhUser = null; S.ivh = null; S.autoShiftR = null; S._ml = {};
       const okN = S.intra.filter((s) => s.ok).length;
       $('segInfo').textContent = `Skull found on ${okN}/${S.frames.length} slices · threshold grey ${S.seg.thr.toFixed(0)} ≈ ${fmt(B.grayToHu(S.seg.thr, g.p.win.W, g.p.win.L), 0)} HU on W${g.p.win.W}/L${g.p.win.L}` + (S.seg.ref != null ? ` (parenchyma peak grey ${S.seg.ref})` : '') + ` · ${S.seg.comps.length} candidate region(s)`;
       unlock('s4', 's5');
@@ -425,7 +425,7 @@
     if (!S.seg) return;
     const p = S.seg.p; S.masks = B.selectionMasks(S.seg, S.sel); applyEdits(); S.meas = B.measure(S.masks, S.stack.w, S.stack.h, p.pxMm, p.spacingMm);
     renderViewer(); renderBars(); renderResult();
-    clearTimeout(update.t); update.t = setTimeout(() => { if (!S.seg) return; S.sens = hasEdits() ? null : B.sensitivity(S.stack, S.seg, S.sel, 5); renderResult(); }, 450);
+    clearTimeout(update.t); update.t = setTimeout(() => { if (!S.seg) return; S.sens = hasEdits() ? null : B.sensitivity(S.stack, S.seg, S.sel, 5); computeExtras(); renderResult(); renderIch(); renderViewer(); }, 450);
   }
 
   /* ------------------------------------------------------------------- viewer */
@@ -443,6 +443,7 @@
         if (l) {
           const sel = S.masks ? S.masks[z][i] === 1 : S.sel.has(l);
           if (sel) { r = r * (1 - a) + 255 * a; gg = gg * (1 - a); b = b * (1 - a); }
+          else if (S.ivh && S.ivh.ids.has(l)) { r = r * (1 - a * 0.8) + 230 * a * 0.8; gg = gg * (1 - a * 0.8) + 40 * a * 0.8; b = b * (1 - a * 0.8) + 230 * a * 0.8; }
           else if (showCand) { r = r * (1 - a * 0.7) + 240 * a * 0.7; gg = gg * (1 - a * 0.7) + 190 * a * 0.7; b = b * (1 - a * 0.7); }
         }
         if (showIntra && intraM && intraM[i] && (!intraM[i - 1] || !intraM[i + 1] || !intraM[i - w] || !intraM[i + w])) { r = 0; gg = 220; b = 220; }
@@ -450,6 +451,8 @@
       d[j] = r; d[j + 1] = gg; d[j + 2] = b; d[j + 3] = 255;
     }
     x.putImageData(im, 0, 0);
+    if (seg && $('tMid').checked) { const ml = midlineOf(z); if (ml) { x.strokeStyle = 'rgba(60,255,80,.9)'; x.lineWidth = 1.2; x.setLineDash([5, 4]); x.beginPath(); x.moveTo(ml.a + ml.b * ml.y0, ml.y0); x.lineTo(ml.a + ml.b * ml.y1, ml.y1); x.stroke(); x.setLineDash([]); } }
+    if (S.shift && S.shift.z === z) { const sh = S.shift, ml = midlineOf(z); x.strokeStyle = x.fillStyle = '#ff40ff'; x.lineWidth = 1.6; x.beginPath(); x.arc(sh.x, sh.y, 3.5, 0, 7); x.fill(); if (ml) { const mx = ml.a + ml.b * sh.y; x.beginPath(); x.moveTo(mx, sh.y); x.lineTo(sh.x, sh.y); x.stroke(); } }
     if (S.rulerPts.length) {
       x.strokeStyle = '#ffd400'; x.fillStyle = '#ffd400'; x.lineWidth = 1.5;
       S.rulerPts.forEach((p) => { x.beginPath(); x.arc(p[0], p[1], 3, 0, 7); x.fill(); });
@@ -503,8 +506,8 @@
   function blurSlice(z) { S._bl = S._bl || {}; if (!S._bl[z] || S._bl.stack !== S.stack) { if (S._bl.stack !== S.stack) S._bl = { stack: S.stack }; S._bl[z] = B.blur(S.stack.slices[z], S.stack.w, S.stack.h, 1.2); } return S._bl[z]; }
   function setEditTool(t) {
     S.etool = t; document.querySelectorAll('#editTools button[data-t]').forEach((b) => b.classList.toggle('primary', b.dataset.t === t));
-    $('view').style.touchAction = (t === 'brush' || t === 'erase') ? 'none' : 'auto'; $('brushRow').hidden = !(t === 'brush' || t === 'erase');
-    $('editHint').textContent = { region: 'Tap a red region to exclude it (all slices), or a yellow candidate to include it.', brush: 'Paint over the haematoma on this slice with finger or mouse. Touch outside the picture to scroll the page.', erase: 'Rub out anything wrongly outlined on this slice.', grow: 'Tap inside the clot: the bright connected area on this slice is added.' }[t];
+    $('view').style.touchAction = (t === 'brush' || t === 'erase' || t === 'shift') ? 'none' : 'auto'; $('brushRow').hidden = !(t === 'brush' || t === 'erase');
+    $('editHint').textContent = { region: 'Tap a red region to exclude it (all slices), or a yellow candidate to include it.', brush: 'Paint over the haematoma on this slice with finger or mouse. Touch outside the picture to scroll the page.', erase: 'Rub out anything wrongly outlined on this slice.', grow: 'Tap inside the clot: the bright connected area on this slice is added.', shift: 'Go to a slice with the frontal horns / septum pellucidum, then tap the septum (or third ventricle). The dashed green line is the skull midline.' }[t];
   }
   function initEdit() {
     const v = $('view'); let drag = null;
@@ -514,6 +517,7 @@
       if (!S.seg || S.tool === 'ruler') return; const t = S.etool;
       if (t === 'brush' || t === 'erase') { e.preventDefault(); v.setPointerCapture(e.pointerId); pushUndo(S.z); drag = { z: S.z, erase: t === 'erase', last: null }; const [x, y] = pos(e); paint(S.z, x, y, radius(), drag.erase); drag.last = [x, y]; renderEditPreview(); }
       else if (t === 'grow') { const [x, y] = pos(e); e.preventDefault(); grow(S.z, x, y); S.growDone = true; }
+      else if (t === 'shift') { const [x, y] = pos(e), ml = midlineOf(S.z); e.preventDefault(); if (!ml) { toast('No skull midline on this slice - pick a slice where the skull ring is found.'); return; } S.shift = { z: S.z, x, y, mm: B.distFromMidline(ml, x, y) * S.seg.p.pxMm }; $('tMid').checked = true; renderViewer(); renderResult(); renderIch(); }
     });
     v.addEventListener('pointermove', (e) => { if (!drag) return; const [x, y] = pos(e), [lx, ly] = drag.last, n = Math.ceil(Math.hypot(x - lx, y - ly)); for (let k = 1; k <= n; k++) paint(drag.z, lx + ((x - lx) * k) / n, ly + ((y - ly) * k) / n, radius(), drag.erase); drag.last = [x, y]; renderEditPreview(); });
     const end = () => { if (drag) { drag = null; update(); } }; v.addEventListener('pointerup', end); v.addEventListener('pointercancel', end);
@@ -525,6 +529,46 @@
   }
   let prevT = 0;
   function renderEditPreview() { const t = performance.now(); if (t - prevT < 40) return; prevT = t; S.masks = B.selectionMasks(S.seg, S.sel); applyEdits(); renderViewer(); }
+
+  /* ---------- midline shift, IVH suggestion, ICH score ---------- */
+  function midlineOf(z) { if (!S.seg || !S.seg.intra[z].ok) return null; S._ml = S._ml || {}; if (S._ml[z] === undefined) S._ml[z] = B.midline(S.seg.intra[z].mask, S.seg.w, S.seg.h); return S._ml[z]; }
+  function computeExtras() {
+    if (!S.seg || !S.meas) return;
+    S.ivh = B.ivhCandidates(S.seg, S.sel); S.autoShiftR = S.meas.nSlices ? B.autoShift(S.stack, S.seg, S.meas.areasPx) : null;
+  }
+  function clotSideX() { // mean x of the haematoma relative to the skull midline, on the largest slice (px, + = image right)
+    if (!S.meas || !S.meas.nSlices || !S.masks) return null; const z = S.meas.abc ? S.meas.abc.sliceIndex : S.meas.areasPx.indexOf(Math.max(...S.meas.areasPx)), m = S.masks[z], w = S.seg.w, ml = midlineOf(z); if (!ml) return null;
+    let sx = 0, n = 0; for (let i = 0; i < m.length; i++) if (m[i]) { sx += B.distFromMidline(ml, i % w, (i / w) | 0); n++; } return n ? sx / n : null;
+  }
+  function shiftText() {
+    const side = (mm) => (mm < 0 ? 'image left' : 'image right'), cs = clotSideX(), pxMm = S.seg.p.pxMm;
+    const rel = (mm) => (cs == null || Math.abs(mm) < 1 ? '' : (mm * cs < 0 ? ', away from the haematoma' : ', towards the haematoma side'));
+    if (S.shift) { const mm = S.shift.mm, a = Math.abs(mm); return { main: `${fmt(a, 1)} mm to the ${side(mm)}${rel(mm)}`, sub: `measured by hand at slice ${S.shift.z + 1}` + (a >= 5 ? ' - significant (>= 5 mm)' : a < 2 ? ' - none / minimal' : ' - mild (< 5 mm)'), mm, sig: a >= 5 }; }
+    const a = S.autoShiftR;
+    if (a && a.reliable) { const mm = a.shiftMm, ab = Math.abs(mm); return { main: `about ${fmt(ab, 1)} mm to the ${side(mm)}${rel(mm)}`, sub: `automatic, approximate (septum from the lateral ventricles, ${a.n} slices)` + (ab >= 5 ? ' - possibly significant (>= 5 mm): confirm by hand' : ' - confirm by hand'), mm, sig: ab >= 5 }; }
+    return { main: 'not measured', sub: 'automatic estimate unreliable on this series - tap the 📏 Midline shift button, then the septum pellucidum / third ventricle', mm: null, sig: false };
+  }
+  function ivhText() { const v = S.ivh; if (!v) return { main: '-', sub: '' }; return v.ids.size ? { main: 'suspected', sub: `${v.ids.size} bright region(s), about ${fmt(v.volMl, 1)} mL near the ventricles (shown magenta in the viewer) - confirm on the CT` } : { main: 'not suggested', sub: 'no bright region found in the periventricular zone (blood in a small ventricle can be missed)' }; }
+  function ichInputs() { return { age: parseFloat($('ichAge').value), gcs: parseFloat($('ichGcs').value), ivh: $('ichIvh').checked, infra: $('ichInfra').checked, volMl: S.meas ? S.meas.volMl : NaN }; }
+  function ichResult() { const o = ichInputs(); if (!(o.age >= 0) || !(o.gcs >= 3 && o.gcs <= 15) || !S.meas) return null; return Object.assign({ o }, B.ichScore(o)); }
+  const ICH_TEXT = [
+    'Lowest-risk group: in the derivation cohort every patient with a score of 0 survived 30 days.',
+    'Low risk. Mortality in published cohorts is about 7-13 %.',
+    'Intermediate risk. Reported 30-day mortality is about 30-44 %.',
+    'High risk. Reported 30-day mortality is about 56-78 %.',
+    'Very high risk. Reported 30-day mortality is about 70-100 %.',
+    'Highest risk group: nearly all patients with a score of 5 died within 30 days in the derivation cohort.',
+    'Highest risk group (maximum score).'];
+  function renderIch() {
+    const out = $('ichOut'); if (!S.meas) { out.innerHTML = '<span class="hint">Run the segmentation first.</span>'; return; }
+    const sug = S.ivh && S.ivh.ids.size > 0; $('ichIvhHint').textContent = S.ivh ? `(automatic suggestion: ${sug ? 'blood suspected near the ventricles - magenta in the viewer' : 'none found'}; you decide)` : '';
+    const r = ichResult(); if (!r) { out.innerHTML = '<span class="hint">Enter age and GCS to get the score. The haematoma volume (' + fmt(S.meas.volMl) + ' mL) is taken from this app.</span>'; return; }
+    const P = r.parts, row = (n, v, pts) => `<tr><td>${n}</td><td>${v}</td><td><b>${pts}</b></td></tr>`;
+    out.innerHTML = `<div><span class="score">${r.total}</span> / 6 &nbsp; <span class="risk">30-day mortality in published cohorts: ${r.mortality}</span></div>
+      <table>${row('GCS', r.o.gcs, P.gcs)}${row('Age', r.o.age + ' y', P.age)}${row('Volume', fmt(r.o.volMl) + ' mL', P.volume)}${row('Intraventricular blood', r.o.ivh ? 'yes' : 'no', P.ivh)}${row('Infratentorial', r.o.infra ? 'yes' : 'no', P.infratentorial)}</table>
+      <div>${ICH_TEXT[r.total]}</div>
+      <div class="hint">Interpretation: the score ranks groups of patients; it is not an individual prognosis and should not on its own be used to limit treatment. Derived in one centre (1997-98). The volume shown here is a research estimate - recheck it on the scanner (ABC/2) before relying on the 30 mL cut-off.</div>`;
+  }
   function viewerTap(ev) {
     if (S.etool && S.etool !== 'region' && S.tool !== 'ruler') return; // brush/erase/grow are handled by pointer events
     const c = $('view'), r = c.getBoundingClientRect(), x = ((ev.clientX - r.left) / r.width) * c.width, y = ((ev.clientY - r.top) / r.height) * c.height;
@@ -571,7 +615,7 @@
     if (!m.nSlices) { el.innerHTML = '<div class="big">0 <small>mL</small></div><p>No haemorrhage region selected. Lower the threshold in Settings, or tap a yellow candidate on the slice viewer.</p>'; return; }
     const sens = S.sens ? `${fmt(S.sens.lo)} – ${fmt(S.sens.hi)} mL` : (hasEdits() ? 'n/a (hand-edited)' : 'computing…');
     const cm = (v) => fmt(v / 10, 1);
-    const warns = warningsList();
+    const warns = warningsList(), sh = shiftText(), iv = ivhText();
     el.innerHTML = `
       <div class="big">${fmt(m.volMl)} <small>mL</small></div>
       <div class="hint">Planimetric volume: Σ(area × ${fmt(p.spacingMm, 2)} mm) over ${m.nSlices} slice(s)</div>
@@ -582,6 +626,8 @@
         <div class="card"><b>Pixel size</b><span>${p.pxMm.toFixed(3)} mm/px</span><br><small>${g.src.px}</small></div>
         <div class="card"><b>Slice spacing</b><span>${fmt(p.spacingMm, 2)} mm</span><br><small>${g.src.spacing}</small></div>
         <div class="card"><b>≥ 30 mL?</b><span>${m.volMl >= 30 ? 'yes' : 'no'}</span><br><small>ICH-score volume cut-off</small></div>
+        <div class="card find"><b>Midline shift</b><span>${sh.main}</span><br><small>${sh.sub}</small></div>
+        <div class="card find"><b>Intraventricular extension</b><span>${iv.main}</span><br><small>${iv.sub}</small></div>
       </div>
       <ul>${warns.map((x) => `<li class="warn">${x}</li>`).join('')}</ul>
       <div class="disc">Research prototype, not a medical device and not clinically validated. Intended to support — never replace — review of the CT by a clinician. Estimates come from displayed grey levels in a recorded image.</div>`;
@@ -592,23 +638,20 @@
       `Volume (planimetric): ${fmt(m.volMl)} mL${S.sens ? ` (threshold ±5 HU: ${fmt(S.sens.lo)}–${fmt(S.sens.hi)} mL)` : ''}`,
       a ? `ABC/2: ${fmt(a.volMl)} mL  (A ${fmt(a.Amm / 10)} × B ${fmt(a.Bmm / 10)} × C ${fmt(a.Cmm / 10)} cm)` : '',
       `Slices: ${S.frames.length} used, haematoma on ${m.nSlices}; spacing ${fmt(p.spacingMm, 2)} mm (${g.src.spacing}); pixel ${p.pxMm.toFixed(3)} mm (${g.src.px}); threshold grey ${S.seg.thr.toFixed(0)}`,
+      `Midline shift: ${shiftText().main} (${shiftText().sub})`, `Intraventricular extension: ${ivhText().main}${$('ichIvh').checked ? ' (marked present)' : ''}`, (() => { const r = ichResult(); return r ? `ICH score ${r.total}/6 - 30-day mortality in published cohorts ${r.mortality}` : ''; })(),
       'Caveats: ' + warningsList().join(' | ')].filter(Boolean).join('\n');
   }
 
   /* ---------- PDF report ---------- */
   const LOGO_KEY = 'behave-logo';
-  function defaultLogo() { // simple vector mark; replace with the lab logo via the file picker
-    const c = document.createElement('canvas'); c.width = 300; c.height = 300; const x = c.getContext('2d');
-    x.fillStyle = '#fff'; x.fillRect(0, 0, 300, 300); x.fillStyle = '#0b4f6c'; x.beginPath(); x.arc(150, 150, 140, 0, 7); x.fill();
-    x.strokeStyle = '#fff'; x.lineWidth = 8; x.beginPath(); x.ellipse(150, 140, 78, 92, 0, 0, 7); x.stroke();
-    x.beginPath(); x.moveTo(150, 52); x.lineTo(150, 228); x.stroke(); x.fillStyle = '#fff'; x.font = 'bold 44px Helvetica,Arial,sans-serif'; x.textAlign = 'center'; x.fillText('COPHE', 150, 275);
-    return c;
+  function defaultLogo() { // the COPHE lab drawing shipped with the app (assets/cophe-logo.jpg)
+    return new Promise((res) => { const im = new Image(); im.onload = () => { const c = document.createElement('canvas'); c.width = im.width; c.height = im.height; const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0); res(c); }; im.onerror = () => { const c = document.createElement('canvas'); c.width = c.height = 10; c.getContext('2d').fillStyle = '#fff'; c.getContext('2d').fillRect(0, 0, 10, 10); res(c); }; im.src = 'assets/cophe-logo.jpg'; });
   }
   function logoCanvas() {
     return new Promise((res) => {
       let u = null; try { u = localStorage.getItem(LOGO_KEY); } catch (e) { /* no storage */ }
-      if (!u) return res(defaultLogo());
-      const im = new Image(); im.onload = () => { const c = document.createElement('canvas'); c.width = im.width; c.height = im.height; const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0); res(c); }; im.onerror = () => res(defaultLogo()); im.src = u;
+      if (!u) return defaultLogo().then(res);
+      const im = new Image(); im.onload = () => { const c = document.createElement('canvas'); c.width = im.width; c.height = im.height; const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0); res(c); }; im.onerror = () => defaultLogo().then(res); im.src = u;
     });
   }
   function setLogoFile(file) {
@@ -628,7 +671,7 @@
     if (!S.meas || !S.geo.resolved || !S.seg) { toast('Run the segmentation first.'); return; }
     const P = window.BEHaVEPdf, pdf = new P.Pdf(), m = S.meas, p = S.seg.p, g = S.geo.resolved, a = m.abc, W = P.W, M = 40, teal = [11, 79, 108], red = [200, 30, 30], grey = [90, 90, 90];
     const caseId = $('repCase').value.trim(), lab = $('repLab').value.trim(), now = new Date();
-    const lg = await logoCanvas(), lgJ = lg.toDataURL('image/jpeg', 0.92), lh = 54, lw = Math.min(110, (lg.width / lg.height) * lh);
+    const lg = await logoCanvas(), lgJ = lg.toDataURL('image/jpeg', 0.92), lh = 54, lw = Math.min(90, (lg.width / lg.height) * lh);
     const header = (title) => {
       pdf.image(lgJ, lg.width, lg.height, M, 30, lw, lh); const tx = M + lw + 12;
       pdf.text('CT-BeHaVe', tx, 52, { size: 20, bold: true, color: teal }); pdf.text(title, tx, 68, { size: 11, color: grey }); if (lab) pdf.text(lab, tx, 82, { size: 9, color: grey });
@@ -653,10 +696,15 @@
       ['Segmentation threshold', `grey ${S.seg.thr.toFixed(0)} (assumed window W80/L40)`],
     ];
     rows.forEach(([k, v], ri) => { pdf.rect(M, y - 11, W - 2 * M, 18, { fill: ri % 2 ? [255, 255, 255] : [244, 248, 250] }); pdf.text(k, M + 6, y + 2, { size: 9.5, bold: true }); pdf.text(v.length > 62 ? v.slice(0, v.indexOf('(') > 0 ? v.indexOf('(') : 62).trim() : v, M + 190, y + 2, { size: 9.5 }); y += 18; });
-    y += 14; pdf.text('Caveats', M, y, { size: 11, bold: true, color: teal }); y += 14;
+    y += 10; pdf.text('Findings', M, y, { size: 11, bold: true, color: teal }); y += 14;
+    const shT = shiftText(), ivT = ivhText(), ich = ichResult();
+    y = pdf.para(`Midline shift: ${shT.main} - ${shT.sub}.`, M, y, W - 2 * M, { size: 9.5, bold: shT.sig }) + 1;
+    y = pdf.para(`Intraventricular extension: ${$('ichIvh').checked ? 'PRESENT (marked by the reader)' : 'not marked'}; automatic suggestion: ${ivT.main}${ivT.sub ? ' - ' + ivT.sub : ''}.`, M, y, W - 2 * M, { size: 9.5 }) + 1;
+    if (ich) { y = pdf.para(`ICH score ${ich.total}/6 (GCS ${ich.o.gcs} = ${ich.parts.gcs}, age ${ich.o.age} y = ${ich.parts.age}, volume ${fmt(ich.o.volMl)} mL = ${ich.parts.volume}, IVH = ${ich.parts.ivh}, infratentorial = ${ich.parts.infratentorial}). 30-day mortality in published cohorts: ${ich.mortality}.`, M, y, W - 2 * M, { size: 9.5, bold: true }) + 1; y = pdf.para('The ICH score ranks groups of patients; it is not an individual prognosis and should not on its own be used to limit treatment.', M, y, W - 2 * M, { size: 8.5, color: grey }) + 1; }
+    y += 12; pdf.text('Caveats', M, y, { size: 11, bold: true, color: teal }); y += 14;
     for (const w of warningsList()) y = pdf.para('- ' + w.replace(/<[^>]+>/g, ''), M, y, W - 2 * M, { size: 9, color: grey }) + 2;
     y += 8; pdf.text('Method', M, y, { size: 11, bold: true, color: teal }); y += 14;
-    y = pdf.para('Skull and intracranial space are found on each slice; voxels above a grey-level threshold set 15 HU over the parenchyma peak are kept as candidate blood; connected regions across slices are selected (largest by default, or as tapped by the operator). Volume = sum of (outlined area x slice spacing). The slice images that follow show the selected haematoma outlined in red.', M, y, W - 2 * M, { size: 9 });
+    y = pdf.para('Skull and intracranial space are found on each slice; voxels above a grey-level threshold set ' + (p.threshMode === 'auto' ? p.dHU + ' HU over the parenchyma peak' : 'manually (' + p.threshMode + ')') + ' are kept as candidate blood; connected regions across slices are selected (largest by default, or as tapped by the operator). Volume = sum of (outlined area x slice spacing). The slice images that follow show the selected haematoma outlined in red.', M, y, W - 2 * M, { size: 9 });
     footer(1, total);
     // ---- slice pages
     for (let k = 0; k < idx.length; k++) {
@@ -727,6 +775,7 @@
     window.addEventListener('keydown', (e) => { if (e.target.tagName === 'INPUT' && e.target.type !== 'range') return; if (e.key === 'ArrowLeft') $('prev').click(); if (e.key === 'ArrowRight') $('next').click(); });
     $('btnDefault').onclick = runDefault;
     $('btnCopy').onclick = async () => { try { await navigator.clipboard.writeText(summaryText()); toast('Summary copied'); } catch (e) { download('behave-summary.txt', summaryText(), 'text/plain'); } };
+    ['ichAge', 'ichGcs', 'ichInfra'].forEach((id) => { $(id).oninput = $(id).onchange = renderIch; }); $('ichIvh').onchange = () => { S.ivhUser = $('ichIvh').checked; renderIch(); }; $('tMid').onchange = renderViewer;
     $('btnPdf').onclick = () => makePdf().catch((e) => toast('PDF failed: ' + e.message, 6000));
     $('repLogo').onchange = (e) => e.target.files[0] && setLogoFile(e.target.files[0]);
     $('repLogoClear').onclick = () => { try { localStorage.removeItem(LOGO_KEY); } catch (e) { /* none */ } toast('Default mark restored'); };

@@ -113,3 +113,10 @@ unless your institution's policy allows it; the app does not store videos, but y
 - **Manual marking** (step 4): *Add (brush)*, *Remove (eraser)*, *Grow from tap*, *Tap region* (whole 3-D region), *Undo*, *Clear hand edits*. Hand edits change the volume immediately; the ±5 HU range is then not shown.
 - Default threshold is now parenchyma **+10 HU**; video sampling default is 15 frames/s.
 - A warning appears when slices × thickness is taller than a head: enter the real slice thickness and the number of images in the full series (step 3).
+
+## v0.4.0 notes
+
+- **Logo**: the COPHE lab drawing (`assets/cophe-logo.jpg`) is in the header and is the default logo of the PDF report (replaceable in the report options).
+- **Midline shift**: dashed green line = skull midline per slice. Tap **📏 Midline shift**, then the septum pellucidum / third ventricle → distance in mm, side, and whether it is away from the haematoma; ≥ 5 mm is flagged. An automatic estimate (septum from the lateral ventricles) is shown only when several slices agree; otherwise the app asks for the manual tap.
+- **Intraventricular extension**: bright candidate regions near the ventricles are suggested (magenta). It is a suggestion; tick the box yourself.
+- **ICH score** (Hemphill, Stroke 2001): enter age and GCS; volume comes from the app; IVH and infratentorial origin are ticked by you.

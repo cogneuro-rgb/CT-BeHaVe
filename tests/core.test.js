@@ -182,5 +182,21 @@ t('uneven-lit skull + bright clot inside the ring; open arc rejected', function 
   assert(!B.intracranialMask(open, w, h, { pxMm: 1.0, closePx: 3 }).ok, 'an open arc (skull base) is rejected, not guessed by a hull');
 });
 
+t('ICH score: Hemphill components and mortality bands', () => {
+  let r = B.ichScore({ gcs: 15, age: 60, volMl: 10, ivh: false, infra: false }); assert.strictEqual(r.total, 0); assert.strictEqual(r.mortality, '0-10 %');
+  r = B.ichScore({ gcs: 4, age: 80, volMl: 30, ivh: true, infra: true }); assert.strictEqual(r.total, 6);
+  r = B.ichScore({ gcs: 12, age: 79, volMl: 29.9, ivh: false, infra: false }); assert.strictEqual(r.total, 1, 'GCS 5-12 = 1, age 79 = 0, 29.9 mL = 0');
+  r = B.ichScore({ gcs: 13, age: 80, volMl: 30, ivh: true, infra: false }); assert.strictEqual(r.total, 3); assert.strictEqual(r.parts.gcs, 0);
+  assert.strictEqual(B.ichScore({ gcs: 3, age: 50, volMl: 5, ivh: false, infra: false }).parts.gcs, 2);
+});
+t('midline: line fitted through cavity centres and signed distance', () => {
+  const w = 200, h = 200, m = new Uint8Array(w * h);
+  for (let y = 20; y < 180; y++) for (let x = 0; x < w; x++) { const cx = 100 + 0.05 * (y - 100), rx = 60 * Math.sqrt(Math.max(0, 1 - ((y - 100) / 80) ** 2)); if (Math.abs(x - cx) <= rx) m[y * w + x] = 1; }
+  const ml = B.midline(m, w, h); assert(ml, 'midline found');
+  assert(Math.abs(B.distFromMidline(ml, 100 + 0.05 * 20, 120)) < 0.6, 'point on the axis has ~0 distance');
+  assert(Math.abs(B.distFromMidline(ml, 100 + 0.05 * 20 + 8, 120) - 8) < 0.7, 'right of the axis is +8 px');
+  assert(B.distFromMidline(ml, 90, 100) < 0, 'left is negative');
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

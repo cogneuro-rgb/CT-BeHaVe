@@ -13,7 +13,7 @@
 </head>
 <body>
 <header>
-  <div class="brand"><span class="logo">CT-B<span>e</span>HaV<span>e</span></span><span class="tag">Brain Easy Haemorrhage Volume Estimator</span></div>
+  <div class="brand"><img src="assets/cophe-logo.jpg" alt="COPHE Lab" class="hlogo"><span class="logo">CT-B<span>e</span>HaV<span>e</span></span><span class="tag">Brain Easy Haemorrhage Volume Estimator</span></div>
   <div class="badge" title="Everything runs on this device. No image is uploaded.">offline · private</div>
 </header>
 
@@ -139,6 +139,7 @@
     <div id="sliceInfo" class="hint"></div>
     <div class="row toggles">
       <label><input type="checkbox" id="tIntra"> skull boundary</label>
+      <label><input type="checkbox" id="tMid" checked> midline</label>
       <label><input type="checkbox" id="tCand" checked> other candidates</label>
       <label>overlay <input type="range" id="opac" min="0" max="100" value="55"></label>
     </div>
@@ -148,6 +149,7 @@
       <button class="btn" data-t="brush">🖌 Add (brush)</button>
       <button class="btn" data-t="erase">🧽 Remove (eraser)</button>
       <button class="btn" data-t="grow">✚ Grow from tap</button>
+      <button class="btn" data-t="shift">📏 Midline shift</button>
       <button class="btn" id="btnUndoEdit">↶ Undo</button>
       <button class="btn" id="btnClearEdits">Clear hand edits</button>
     </div>
@@ -173,6 +175,15 @@
     <button class="btn" id="repLogoClear" type="button">Use default mark</button>
   </details>
   <div id="result"></div>
+  <details class="adv" id="ichBox" open><summary><b>ICH score</b> (Hemphill 2001) — enter age and GCS</summary>
+    <div class="grid">
+      <label>Age (years) <input type="number" id="ichAge" min="0" max="120" inputmode="numeric"></label>
+      <label>GCS on arrival (3–15) <input type="number" id="ichGcs" min="3" max="15" inputmode="numeric"></label>
+    </div>
+    <label class="opt"><input type="checkbox" id="ichIvh"> Intraventricular extension present <small id="ichIvhHint"></small></label>
+    <label class="opt"><input type="checkbox" id="ichInfra"> Infratentorial origin (cerebellum / brainstem)</label>
+    <div id="ichOut" class="ichout"></div>
+  </details>
 </section>
 </main>
 

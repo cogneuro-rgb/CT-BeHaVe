@@ -14,7 +14,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const B = { version: '0.3.0' };
+  const B = { version: '0.4.0' };
 
   /* ------------------------------------------------------------------ basics */
 
@@ -299,6 +299,91 @@
     if (res.ok) res.widthPx = B.minCaliperWidth(B.convexHull(B.boundaryCorners(res.mask, w, h)));
     return res;
   };
+
+  /* ----------------------------------------------------------- midline shift */
+
+  /** Anatomical midline from the skull: the mid-points of the cavity rows (central 60 % of its AP extent), line-fitted with outlier trimming. Returns x = a + b*y. */
+  B.midline = function (mask, w, h) {
+    let y0 = h, y1 = -1; for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (mask[y * w + x]) { if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    if (y1 - y0 < 20) return null;
+    const H = y1 - y0, pts = [];
+    for (let y = Math.round(y0 + 0.2 * H); y <= Math.round(y1 - 0.2 * H); y++) {
+      let l = -1, r = -1; for (let x = 0; x < w; x++) if (mask[y * w + x]) { if (l < 0) l = x; r = x; }
+      if (l >= 0) pts.push([y, (l + r) / 2]);
+    }
+    if (pts.length < 10) return null;
+    let use = pts, a = 0, b = 0;
+    for (let it = 0; it < 3; it++) {
+      const n = use.length; let sy = 0, sx = 0, syy = 0, sxy = 0; use.forEach(([y, x]) => { sy += y; sx += x; syy += y * y; sxy += y * x; });
+      const den = n * syy - sy * sy; b = den ? (n * sxy - sy * sx) / den : 0; a = (sx - b * sy) / n;
+      const res = pts.map(([y, x]) => Math.abs(x - (a + b * y))).sort((p, q) => p - q), lim = Math.max(1.5, 2.5 * res[Math.floor(res.length / 2)]);
+      use = pts.filter(([y, x]) => Math.abs(x - (a + b * y)) <= lim); if (use.length < 8) break;
+    }
+    return { a, b, y0, y1 };
+  };
+  /** Signed horizontal distance (px, + = image right) of a point from the midline, measured perpendicular to the line. */
+  B.distFromMidline = function (ml, x, y) { return (x - (ml.a + ml.b * y)) / Math.sqrt(1 + ml.b * ml.b); };
+
+  /**
+   * Automatic (approximate) midline shift for one slice, from the frontal horns: the septum pellucidum lies between the medial
+   * walls of the two lateral ventricles. Left/right ventricle = the largest dark (CSF) blobs on each side of the skull midline
+   * in the anterior-middle part of the cavity; septum = mid-point of their facing edges. If only one ventricle is visible (the
+   * other is effaced), the septum is taken at the visible ventricle's medial wall and the result is flagged `oneSided`.
+   * Returns shift in mm (+ = towards image right) or null.
+   */
+  B.autoShiftSlice = function (stack, seg, z) {
+    const { w, h } = stack, intra = seg.intra[z]; if (!intra.ok || seg.ref == null) return null;
+    const ml = B.midline(intra.mask, w, h); if (!ml) return null;
+    const pxMm = seg.p.pxMm, bl = B.blur(stack.slices[z], w, h, Math.max(0.8, 1.0 / pxMm)), thr = seg.ref - 38, band = 30 / pxMm, H = ml.y1 - ml.y0;
+    const inner = B.erode(intra.mask, w, h, Math.max(2, Math.round(10 / pxMm))), csf = new Uint8Array(w * h);
+    for (let y = Math.round(ml.y0 + 0.22 * H); y <= Math.round(ml.y0 + 0.62 * H); y++) for (let x = 0; x < w; x++) { const i = y * w + x; if (inner[i] && bl[i] < thr && Math.abs(B.distFromMidline(ml, x, y)) <= band) csf[i] = 1; }
+    const L = B.labelVolume(csf, w, h, 1), minPx = 30 / (pxMm * pxMm), comp = {};
+    for (let i = 0; i < csf.length; i++) { const l = L.labels[i]; if (!l || L.sizes[l] < minPx) continue; const x = i % w, y = (i / w) | 0, d = B.distFromMidline(ml, x, y), c = comp[l] || (comp[l] = { n: 0, sd: 0, lo: 1e9, hi: -1e9 }); c.n++; c.sd += d; if (d < c.lo) c.lo = d; if (d > c.hi) c.hi = d; }
+    let left = null, right = null;
+    for (const c of Object.values(comp)) { c.mean = c.sd / c.n; if (c.mean < 0 && (!left || c.n > left.n)) left = c; if (c.mean > 0 && (!right || c.n > right.n)) right = c; }
+    const mm = (px) => px * pxMm;
+    if (left && right) { const medL = left.hi, medR = right.lo; if (medR - medL > 14 / pxMm) return null; return { shiftMm: mm((medL + medR) / 2), oneSided: false, ml }; }
+    const only = left || right; if (!only || only.n * pxMm * pxMm < 60) return null;
+    return { shiftMm: mm(left ? left.hi : right.lo), oneSided: true, ml };
+  };
+
+  /** Median automatic shift over the slices that carry the haematoma (areas > 0). Returns {shiftMm, n, zBest} or null. */
+  B.autoShift = function (stack, seg, areasPx) {
+    const vals = [];
+    for (let z = 0; z < stack.slices.length; z++) { if (!(areasPx[z] > 0)) continue; const r = B.autoShiftSlice(stack, seg, z); if (r) vals.push({ z, v: r.shiftMm, one: r.oneSided }); }
+    if (!vals.length) return null;
+    const srt = vals.map((x) => x.v).sort((a, b) => a - b), med = srt[Math.floor(srt.length / 2)], best = vals.reduce((a, b) => (Math.abs(b.v) > Math.abs(a.v) ? b : a));
+    const q1 = srt[Math.floor(srt.length * 0.25)], q3 = srt[Math.floor(srt.length * 0.75)], oneSided = vals.filter((x) => x.one).length > vals.length / 2;
+    // only trust it when several slices agree and both ventricles were usually seen
+    return { shiftMm: med, maxMm: best.v, zMax: best.z, n: vals.length, iqr: q3 - q1, oneSided, reliable: vals.length >= 4 && q3 - q1 <= 3 && !oneSided };
+  };
+
+  /**
+   * Suspected intraventricular extension: bright candidate regions (not part of the selected clot) lying in the periventricular
+   * zone around the skull midline and spanning >= 2 slices. A SUGGESTION only: choroid-plexus calcification looks the same.
+   */
+  B.ivhCandidates = function (seg, sel) {
+    const { w, h, d } = seg, wh = w * h, pxMm = seg.p.pxMm, voxMl = (pxMm * pxMm * seg.p.spacingMm) / 1000;
+    const mls = seg.intra.map((i) => (i.ok ? B.midline(i.mask, w, h) : null)), st = {};
+    for (let i = 0; i < seg.labels.length; i++) {
+      const l = seg.labels[i]; if (!l || sel.has(l)) continue; const z = (i / wh) | 0, ml = mls[z]; if (!ml) continue;
+      const x = i % w, y = ((i % wh) / w) | 0, H = ml.y1 - ml.y0, c = st[l] || (st[l] = { n: 0, zone: 0, z0: 1e9, z1: -1 });
+      c.n++; if (Math.abs(B.distFromMidline(ml, x, y)) <= 35 / pxMm && y >= ml.y0 + 0.2 * H && y <= ml.y0 + 0.8 * H) c.zone++; if (z < c.z0) c.z0 = z; if (z > c.z1) c.z1 = z;
+    }
+    const ids = new Set(); let vox = 0;
+    for (const [l, c] of Object.entries(st)) if (c.n * voxMl >= 0.15 && c.zone / c.n >= 0.7 && c.z1 - c.z0 >= 1) { ids.add(+l); vox += c.n; }
+    return { ids, volMl: vox * voxMl };
+  };
+
+  /** ICH score (Hemphill et al., Stroke 2001). gcs 3-15, age in years, volMl, ivh / infra booleans. */
+  B.ichScore = function (o) {
+    const gcsPts = o.gcs <= 4 ? 2 : o.gcs <= 12 ? 1 : 0, volPts = o.volMl >= 30 ? 1 : 0, ivhPts = o.ivh ? 1 : 0, infPts = o.infra ? 1 : 0, agePts = o.age >= 80 ? 1 : 0;
+    const total = gcsPts + volPts + ivhPts + infPts + agePts;
+    const MORT = ['0-10 %', '7-13 %', '30-44 %', '56-78 %', '70-100 %', '~100 %', '~100 %'];
+    return { total, parts: { gcs: gcsPts, volume: volPts, ivh: ivhPts, infratentorial: infPts, age: agePts }, mortality: MORT[total] };
+  };
+
+
 
   /** Intracranial masks for the whole stack. stack = {slices:[Uint8Array], w, h}. */
   B.computeIntra = function (stack, p) {

@@ -1,6 +1,6 @@
 {
   "name": "behave-ich-volume",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "BEHaVE — Brain Easy Haemorrhage Volume Estimator. Offline PWA estimating intracerebral haemorrhage volume from a video or images of CT slices. Research prototype.",
   "license": "MIT",
   "private": true,

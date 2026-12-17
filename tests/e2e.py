@@ -36,8 +36,10 @@ with sync_playwright() as p:
     check('default run finds the 30 slices', nA == 30, nA)
     # manual marking tools (brush / eraser / grow / undo / clear) on the default-run result
     page.evaluate("() => { const s = window.__BEHAVE__, a = s.meas.areasPx; s.z = a.indexOf(Math.max(...a)); const sl = document.getElementById('slider'); sl.value = s.z; sl.dispatchEvent(new Event('input')); document.getElementById('view').scrollIntoView({block:'center'}); }")
-    page.wait_for_timeout(300); vb = page.locator('#view').bounding_box(); v0 = vol(page)
-    def at(fx, fy): return vb['x'] + vb['width'] * fx, vb['y'] + vb['height'] * fy
+    page.wait_for_timeout(1200); vb = page.locator('#view').bounding_box(); v0 = vol(page)
+    def at(fx, fy):
+        page.evaluate("() => document.getElementById('view').scrollIntoView({block:'center'})"); page.wait_for_timeout(900); b2 = page.locator('#view').bounding_box()
+        return b2['x'] + b2['width'] * fx, b2['y'] + b2['height'] * fy
     page.click('#editTools button[data-t=brush]'); page.fill('#brushSize', '30'); page.evaluate("document.getElementById('brushSize').dispatchEvent(new Event('input'))")
     x, y = at(0.25, 0.30); page.mouse.move(x, y); page.mouse.down(); page.mouse.move(x + 25, y + 6, steps=6); page.mouse.up(); page.wait_for_timeout(300)
     v1 = vol(page); check('brush adds area → volume rises', v1 > v0 + 0.05, (v0, v1))
@@ -46,10 +48,26 @@ with sync_playwright() as p:
     page.click('#editTools button[data-t=erase]'); page.fill('#brushSize', '60'); page.evaluate("document.getElementById('brushSize').dispatchEvent(new Event('input'))")
     x, y = at(*cl); page.mouse.move(x - 20, y); page.mouse.down(); page.mouse.move(x + 20, y, steps=6); page.mouse.move(x, y + 20, steps=4); page.mouse.up(); page.wait_for_timeout(300)
     v2 = vol(page); check('eraser removes area → volume falls', v2 < v0 - 0.05, (v0, v2))
+    page.wait_for_timeout(900)
     check('hand edit flagged: +/-5 HU range replaced', 'hand' in page.inner_text('#result .cards .card:nth-child(2) span'), page.inner_text('#result .cards .card:nth-child(2) span'))
     page.click('#editTools button[data-t=grow]'); x, y = at(*cl); page.mouse.click(x, y); page.wait_for_timeout(400)
     v3 = vol(page); check('grow from tap re-adds the clot slice', v3 > v2 + 0.05, (v2, v3))
     page.click('#btnClearEdits'); page.wait_for_timeout(500); check('clear hand edits → original volume', abs(vol(page) - v0) < 0.01, vol(page))
+    page.click('#editTools button[data-t=region]')
+    # findings: midline shift (manual tap), IVH card, ICH score
+    check('result lists midline-shift and IVH cards', 'Midline shift' in page.inner_text('#result') and 'Intraventricular' in page.inner_text('#result'))
+    check('header logo loaded', page.evaluate("() => { const i = document.querySelector('.hlogo'); return i && i.naturalWidth > 100; }"))
+    page.click('#editTools button[data-t=shift]'); page.evaluate("() => document.getElementById('view').scrollIntoView({block:'center'})"); page.wait_for_timeout(1200)
+    vb = page.locator('#view').bounding_box(); ml = page.evaluate("() => { const s = window.__BEHAVE__, z = s.z, m = window.BEHaVE.midline(s.seg.intra[z].mask, s.seg.w, s.seg.h); return m ? [m.a + m.b * 128 , 128] : null; }")
+    check('skull midline computed for the slice', ml is not None and 100 < ml[0] < 156, ml)
+    px_mm = page.evaluate('window.__BEHAVE__.seg.p.pxMm')
+    page.mouse.click(vb['x'] + vb['width'] * (ml[0] + 10) / 256, vb['y'] + vb['height'] * 128 / 256); page.wait_for_timeout(400)
+    sh = page.inner_text('#result .card.find:nth-of-type(1) span') if False else page.inner_text('#result')
+    check('manual midline shift ~10 px to the right is reported in mm', f'{10 * px_mm:.1f} mm to the image right' in sh.replace('about ', ''), sh[sh.find('Midline'):sh.find('Midline') + 120])
+    page.uncheck('#ichIvh'); page.fill('#ichAge', '62'); page.fill('#ichGcs', '9'); page.wait_for_timeout(300); ichs = page.inner_text('#ichOut')
+    check('ICH score 1 for GCS 9, 62 y, ~17 mL, no IVH (7-13 %)', '1 / 6' in ichs and '7-13 %' in ichs, ichs[:120])
+    page.check('#ichIvh'); page.fill('#ichAge', '82'); page.wait_for_timeout(300); ichs = page.inner_text('#ichOut')
+    check('ICH score 3 with IVH + age 82 + GCS 9 (56-78 %)', '3 / 6' in ichs and '56-78 %' in ichs, ichs[:120])
     page.click('#editTools button[data-t=region]')
     # PDF report
     with page.expect_download(timeout=60000) as dl: page.click('#btnPdf')
@@ -57,6 +75,7 @@ with sync_playwright() as p:
     try:
         import pypdf
         rd = pypdf.PdfReader(pdfp); txt = ' '.join(pg.extract_text() for pg in rd.pages); nimg = sum(len(pg.images) for pg in rd.pages)
+        check('PDF report: ICH score + midline shift in report', 'ICH score 3/6' in txt and 'Midline shift' in txt, txt[txt.find('Findings'):txt.find('Findings')+200])
         check('PDF report: >=2 pages, title, volume, disclaimer', len(rd.pages) >= 2 and 'CT-BeHaVe' in txt and f'{vA:.1f}' in txt.replace(',', '') and 'not a medical device' in txt, (len(rd.pages), txt[:80]))
         check('PDF report: logo + slice images embedded', nimg >= 4, nimg)
     except ImportError:
