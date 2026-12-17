@@ -1,7 +1,7 @@
 # CT-BeHaVe — Brain Easy Haemorrhage Volume Estimator
 
-### ▶ **[Launch the app → cogneuro-rgb.github.io/behave](https://cogneuro-rgb.github.io/behave/)**
-Runs in any modern phone or desktop browser. Try it with the demo clips: [screen recording](https://cogneuro-rgb.github.io/behave/examples/synthetic_phantom_screen_recording.mp4) · [phone-style footage](https://cogneuro-rgb.github.io/behave/examples/synthetic_phantom_camera_style.mp4) (download, then *Choose video* → *Run default*; true volume ≈ 15.9 mL).
+### ▶ **[Launch the app → cogneuro-rgb.github.io/CT-BeHaVe](https://cogneuro-rgb.github.io/CT-BeHaVe/)**
+Runs in any modern phone or desktop browser. Try it with the demo clips: [screen recording](https://cogneuro-rgb.github.io/CT-BeHaVe/examples/synthetic_phantom_screen_recording.mp4) · [phone-style footage](https://cogneuro-rgb.github.io/CT-BeHaVe/examples/synthetic_phantom_camera_style.mp4) (download, then *Choose video* → *Run default*; true volume ≈ 15.9 mL).
 
 **Offline phone + web app that estimates intracerebral haemorrhage (ICH) volume from a video or images of axial CT slices.**
 Film the radiology monitor while scrolling through the brain-window slices (or load a screen recording / image files) → CT-BeHaVe
@@ -82,7 +82,7 @@ git init -b main && git add . && git commit -m "CT-BeHaVe v0.1.0"
 gh repo create behave --public --source=. --push      # or create the repo on github.com and `git remote add` + `git push`
 ```
 Then **Settings → Pages → Source: GitHub Actions**. The `Deploy to GitHub Pages` workflow runs the tests and publishes
-`https://<you>.github.io/behave/`. Open it on your phone → browser menu → **Add to Home Screen / Install**. After the first load it works offline.
+`https://<you>.github.io/CT-BeHaVe/`. Open it on your phone → browser menu → **Add to Home Screen / Install**. After the first load it works offline.
 (`CI` runs the unit and browser tests on every push.) Edit the copyright line in `LICENSE` before publishing.
 
 Local: `npm run serve` → <http://localhost:8080> (camera needs HTTPS or localhost).
