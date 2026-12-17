@@ -68,7 +68,7 @@
     <legend>How to pick slices</legend>
     <label class="opt"><input type="radio" name="slmode" value="auto" checked> <b>Auto</b> — detect distinct slices in the video (pauses are de-duplicated)</label>
     <div class="sub" id="optAuto">
-      <label>Sample rate <input type="range" id="fps" min="2" max="15" value="6"> <output id="fpsO">6</output> /s</label>
+      <label>Sample rate <input type="range" id="fps" min="2" max="30" value="15"> <output id="fpsO">15</output> /s</label>
       <label><input type="checkbox" id="dupAuto" checked> choose duplicate sensitivity automatically</label>
       <label>Duplicate sensitivity <input type="range" id="dupThr" min="0.1" max="5" step="0.1" value="0.4"> <output id="dupO">0.4</output>
         <span class="hint">0.4 = screen recording · 1.5–4 = phone filming a monitor</span></label>
@@ -117,7 +117,7 @@
     <details class="adv"><summary>Settings</summary>
       <fieldset>
         <legend>Threshold</legend>
-        <label class="opt"><input type="radio" name="tmode" value="auto" checked> Relative to brain: parenchyma + <input type="number" id="dHU" value="15" min="5" max="40" style="width:4em"> HU</label>
+        <label class="opt"><input type="radio" name="tmode" value="auto" checked> Relative to brain: parenchyma + <input type="number" id="dHU" value="10" min="5" max="40" style="width:4em"> HU</label>
         <label class="opt"><input type="radio" name="tmode" value="absolute"> Absolute: <input type="number" id="absHU" value="50" min="30" max="80" style="width:4em"> HU on the assumed window</label>
         <label class="opt"><input type="radio" name="tmode" value="manual"> Manual grey level <input type="range" id="manG" min="100" max="235" value="160"> <output id="manGO">160</output></label>
       </fieldset>
@@ -143,7 +143,17 @@
       <label>overlay <input type="range" id="opac" min="0" max="100" value="55"></label>
     </div>
     <div id="bars" class="bars" title="Hematoma area per slice (tap to jump)"></div>
-    <p class="hint">Tap a <span class="red">red</span> region to exclude it, or a <span class="yellow">yellow</span> candidate to include it (e.g. choroid plexus, venous sinus, a second bleed).</p>
+    <div id="editTools" class="row">
+      <button class="btn primary" data-t="region">☝ Tap region</button>
+      <button class="btn" data-t="brush">🖌 Add (brush)</button>
+      <button class="btn" data-t="erase">🧽 Remove (eraser)</button>
+      <button class="btn" data-t="grow">✚ Grow from tap</button>
+      <button class="btn" id="btnUndoEdit">↶ Undo</button>
+      <button class="btn" id="btnClearEdits">Clear hand edits</button>
+    </div>
+    <div class="row" id="brushRow" hidden><label>Brush size <input type="range" id="brushSize" min="2" max="60" value="12"> <output id="brushSizeO">12</output> px</label></div>
+    <p class="hint" id="editHint"></p>
+    <p class="hint">Hand edits change the volume immediately; the ±5 HU range is then not shown. Remember to scroll through <em>all</em> slices — the automatic result is only a starting point.</p>
   </div>
 </section>
 

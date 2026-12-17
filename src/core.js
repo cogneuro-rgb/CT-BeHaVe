@@ -14,7 +14,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const B = { version: '0.2.0' };
+  const B = { version: '0.3.0' };
 
   /* ------------------------------------------------------------------ basics */
 
@@ -235,27 +235,53 @@
    */
   B.intracranialMask = function (gray, w, h, opts) {
     opts = opts || {};
-    const boneThr = opts.boneThr || 240, closePx = opts.closePx || 4;
+    const boneMax = opts.boneThr || 240, closePx = opts.closePx || 4, pxMm = opts.pxMm || 0.8;
     const g = B.blur(gray, w, h, 0.8);
+    // Adaptive bone threshold: phone-filmed monitors are unevenly lit, so one side of the skull can be much dimmer than 240.
+    const hist = new Uint32Array(256); for (let i = 0; i < g.length; i++) hist[Math.max(0, Math.min(255, Math.round(g[i])))]++;
+    let acc = 0, p995 = 255; for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc >= 0.005 * g.length) { p995 = v; break; } }
+    const boneThr = Math.max(150, Math.min(boneMax, Math.round(0.8 * p995)));
     const bone = new Uint8Array(w * h);
     for (let i = 0; i < bone.length; i++) bone[i] = g[i] >= boneThr ? 1 : 0;
+    const res = { mask: new Uint8Array(w * h), skull: null, ok: false, areaPx: 0, widthPx: 0, boneThr };
     const L = B.labelVolume(bone, w, h, 1);
-    const res = { mask: new Uint8Array(w * h), skull: null, ok: false, areaPx: 0, widthPx: 0 };
     if (!L.count) return res;
     let maxSize = 0; for (let i = 1; i <= L.count; i++) maxSize = Math.max(maxSize, L.sizes[i]);
     if (maxSize < 0.01 * w * h) return res; // no skull ring in this frame
+    // Skull = the largest bright component, plus other large pieces of the ring. A big bright blob *inside* the ring
+    // (a clot, as bright as bone on a brain window) must not be taken for skull, or it would be cut out of the cavity.
+    let big = 1; for (let i = 2; i <= L.count; i++) if (L.sizes[i] > L.sizes[big]) big = i;
+    const bigMask = new Uint8Array(w * h); for (let i = 0; i < bigMask.length; i++) bigMask[i] = L.labels[i] === big ? 1 : 0;
+    const bigHull = fillPolygon(B.convexHull(B.boundaryCorners(bigMask, w, h)), w, h);
+    const sx = new Float64Array(L.count + 1), sy = new Float64Array(L.count + 1);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const l = L.labels[y * w + x]; if (l) { sx[l] += x; sy[l] += y; } }
     const keep = new Uint8Array(L.count + 1);
-    for (let i = 1; i <= L.count; i++) if (L.sizes[i] >= 0.25 * maxSize && L.sizes[i] >= 40) keep[i] = 1;
+    for (let i = 1; i <= L.count; i++) {
+      if (L.sizes[i] < 0.25 * maxSize || L.sizes[i] < 40) continue;
+      if (i !== big) { const cx0 = Math.round(sx[i] / L.sizes[i]), cy0 = Math.round(sy[i] / L.sizes[i]); if (bigHull[cy0 * w + cx0] && !bigMask[cy0 * w + cx0]) { const cl = B.fillHoles(B.close(bigMask, w, h, closePx), w, h); if (cl[cy0 * w + cx0]) continue; } }
+      keep[i] = 1;
+    }
     const skull = new Uint8Array(w * h);
     for (let i = 0; i < skull.length; i++) skull[i] = keep[L.labels[i]] ? 1 : 0;
 
-    const filled = B.fillHoles(B.close(skull, w, h, closePx), w, h);
-    const hullPts = B.convexHull(B.boundaryCorners(skull, w, h));
-    const hullMask = fillPolygon(hullPts, w, h);
-    let fa = 0, ha = 0; for (let i = 0; i < filled.length; i++) { fa += filled[i]; ha += hullMask[i]; }
-    const region = fa >= 0.6 * ha ? filled : hullMask;
-
-    const skullD = B.dilate(skull, w, h, 1);
+    // A usable skull is a (nearly) closed ring: its bone must surround the centroid of the hull in almost every direction.
+    // If the picture was cropped inside the skull, the crop frame closes the ring (bone touching the border counts as continuing).
+    const ring = (sk) => {
+      const filled = B.fillHoles(B.close(sk, w, h, closePx), w, h), hullMask = fillPolygon(B.convexHull(B.boundaryCorners(sk, w, h)), w, h);
+      let fa = 0, ha = 0, cx = 0, cy = 0; for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x; fa += filled[i]; if (hullMask[i]) { ha++; cx += x; cy += y; } }
+      if (!ha) return null; cx /= ha; cy /= ha;
+      const bins = new Uint8Array(36); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (sk[y * w + x]) bins[Math.floor(((Math.atan2(y - cy, x - cx) + Math.PI) / (2 * Math.PI)) * 36) % 36] = 1;
+      return { sk, region: fa >= 0.6 * ha ? filled : hullMask, coverage: bins.reduce((a, b) => a + b, 0) / 36 };
+    };
+    let rg = ring(skull); if (!rg) return res;
+    if (rg.coverage < 0.9) {
+      let touch = 0; for (let x = 0; x < w; x++) touch += skull[x] + skull[(h - 1) * w + x]; for (let y = 0; y < h; y++) touch += skull[y * w] + skull[y * w + w - 1];
+      if (touch >= 8) { const sk2 = skull.slice(); for (let x = 0; x < w; x++) { sk2[x] = 1; sk2[(h - 1) * w + x] = 1; } for (let y = 0; y < h; y++) { sk2[y * w] = 1; sk2[y * w + w - 1] = 1; } const r2 = ring(sk2); if (r2) { r2.framed = true; rg = r2; } }
+    }
+    res.coverage = rg.coverage;
+    if (rg.coverage < 0.9) return res; // open arc only (skull base, partial ring): cannot define the cavity
+    const region = rg.region, skullUse = rg.sk;
+    const skullD = B.dilate(skullUse, w, h, 1);
     const inner = new Uint8Array(w * h);
     for (let i = 0; i < inner.length; i++) inner[i] = region[i] && !skullD[i] ? 1 : 0;
     // keep the largest interior component
@@ -264,6 +290,12 @@
     let best = 1; for (let i = 2; i <= L2.count; i++) if (L2.sizes[i] > L2.sizes[best]) best = i;
     let area = 0; for (let i = 0; i < inner.length; i++) { const v = L2.labels[i] === best ? 1 : 0; res.mask[i] = v; area += v; }
     res.areaPx = area; res.skull = skull; res.ok = area > 0.02 * w * h;
+    if (res.ok) { // plausibility: a cranial cavity is compact (not a face/skull-base fan) and mostly brain-grey, not air
+      let dark = 0, mean = 0; for (let i = 0; i < inner.length; i++) if (res.mask[i]) { mean += gray[i]; if (gray[i] < 40) dark++; }
+      const hullA = (() => { const hm = fillPolygon(B.convexHull(B.boundaryCorners(res.mask, w, h)), w, h); let a = 0; for (let i = 0; i < hm.length; i++) a += hm[i]; return a; })();
+      res.solidity = area / Math.max(1, hullA); res.darkFrac = dark / area; res.meanGrey = mean / area;
+      if (res.solidity < 0.88 || res.darkFrac > 0.15 || res.meanGrey < 60) res.ok = false;
+    }
     if (res.ok) res.widthPx = B.minCaliperWidth(B.convexHull(B.boundaryCorners(res.mask, w, h)));
     return res;
   };
@@ -271,7 +303,7 @@
   /** Intracranial masks for the whole stack. stack = {slices:[Uint8Array], w, h}. */
   B.computeIntra = function (stack, p) {
     const closePx = Math.max(2, Math.min(8, Math.round((p.closeMm || 3) / p.pxMm)));
-    return stack.slices.map((g) => B.intracranialMask(g, stack.w, stack.h, { boneThr: p.boneThr || 240, closePx }));
+    return stack.slices.map((g) => B.intracranialMask(g, stack.w, stack.h, { boneThr: p.boneThr || 240, closePx, pxMm: p.pxMm }));
   };
 
   /**
@@ -305,7 +337,7 @@
    *  compMode: 'largest' | 'all', minVolMl (all-mode, 0.5)
    */
   B.defaults = {
-    pxMm: 0.7, spacingMm: 5, win: { W: 80, L: 40 }, threshMode: 'auto', dHU: 15, absHU: 50, manualGray: 160,
+    pxMm: 0.7, spacingMm: 5, win: { W: 80, L: 40 }, threshMode: 'auto', dHU: 10, absHU: 50, manualGray: 160,
     sigmaMm: 0.8, marginMm: 2, openMm: 1.5, minAreaMm2: 15, compMode: 'largest', minVolMl: 0.5, boneThr: 240, closeMm: 3,
   };
 

@@ -149,7 +149,7 @@ t('phantom: noisy (σ=14) and a small clot', () => {
 });
 t('phantom: no haemorrhage → ~0 mL', () => {
   const ph = makePhantom({ hem: { cx: 0, cy: 0, cz: 500, a: 1, b: 1, c: 1, gray: 200 } });
-  const r = run(ph); assert(r.m.volMl < 1, 'false-positive volume ' + r.m.volMl.toFixed(2));
+  const r = run(ph); assert(r.m.volMl < 2, 'false-positive volume ' + r.m.volMl.toFixed(2)); // default is +10 HU (more sensitive): a stray noise blob of ~1 mL can appear on a bleed-free phantom
 });
 t('sensitivity bracket contains the estimate', () => {
   const ph = makePhantom(), r = run(ph), s = B.sensitivity(r.stack, r.seg, r.sel, 5);
@@ -162,6 +162,24 @@ t('two clots: compMode=all finds both', () => {
   const ph = Object.assign({}, a, { slices: merged });
   const r = run(ph, { compMode: 'all', minVolMl: 0.5 });
   assert(r.sel.size >= 2, 'selected components: ' + r.sel.size);
+});
+
+
+// ---- regression: unevenly lit phone-filmed skull (one side dimmer) with a big bright clot inside the ring
+t('uneven-lit skull + bright clot inside the ring; open arc rejected', function () {
+  const w = 256, h = 256, g = new Uint8Array(w * h).fill(20);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const r = Math.hypot((x - 128) / 1.0, (y - 128) / 1.2);
+    if (r < 112 && r > 96) g[y * w + x] = x < 128 ? 252 : 205;           // skull: bright left, dim right (still bone)
+    else if (r <= 96) g[y * w + x] = 125;                                   // brain
+    if (Math.hypot(x - 160, y - 120) < 26) g[y * w + x] = 252;             // clot as bright as bone, inside the cavity
+  }
+  const r = B.intracranialMask(g, w, h, { pxMm: 1.0, closePx: 3 });
+  assert(r.ok, 'uneven-lit skull ring is accepted');
+  assert(r.mask[120 * w + 160] === 1, 'a bright clot inside the ring stays inside the cavity (not mistaken for skull)');
+  assert(r.mask[128 * w + 128] === 1 && r.mask[128 * w + 5] === 0, 'cavity centre in, outside out');
+  const open = g.slice(); for (let y = 0; y < h; y++) for (let x = 128; x < w; x++) if (Math.hypot(x - 128, (y - 128) / 1.2) > 96) open[y * w + x] = 20;
+  assert(!B.intracranialMask(open, w, h, { pxMm: 1.0, closePx: 3 }).ok, 'an open arc (skull base) is rejected, not guessed by a hull');
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);

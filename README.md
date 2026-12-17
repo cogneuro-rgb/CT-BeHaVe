@@ -106,3 +106,10 @@ scripts/           build-site.sh (→ _site), vendor-ocr.sh
 
 Frames never leave the device: no network calls except fetching the app's own files. Do not film identifiable patient data
 unless your institution's policy allows it; the app does not store videos, but your phone's camera app does.
+
+## v0.3.0 notes
+
+- **Robust skull/cavity detection for phone-filmed screens**: adaptive bone threshold (uneven lighting), a big bright clot inside the skull is no longer mistaken for bone, open arcs (skull base) are rejected instead of guessed, crop frames close the ring.
+- **Manual marking** (step 4): *Add (brush)*, *Remove (eraser)*, *Grow from tap*, *Tap region* (whole 3-D region), *Undo*, *Clear hand edits*. Hand edits change the volume immediately; the ±5 HU range is then not shown.
+- Default threshold is now parenchyma **+10 HU**; video sampling default is 15 frames/s.
+- A warning appears when slices × thickness is taller than a head: enter the real slice thickness and the number of images in the full series (step 3).

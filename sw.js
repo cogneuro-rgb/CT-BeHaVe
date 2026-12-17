@@ -1,5 +1,5 @@
 /* BEHaVE service worker — network-first for the app files (so updates arrive immediately when online), cache-first for the big offline OCR files; everything works offline after the first visit. */
-const VERSION = 'behave-v0.2.0';
+const VERSION = 'behave-v0.3.0';
 const SHELL = ['./', 'index.html', 'src/core.js', 'src/pdf.js', 'src/app.js', 'src/style.css', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png'];
 self.addEventListener('install', (e) => {

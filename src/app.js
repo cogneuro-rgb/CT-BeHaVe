@@ -140,7 +140,7 @@
     $('s2').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
   function resetResults() {
-    S.stack = S.intra = S.seg = S.masks = S.meas = S.sens = null; S.sel = new Set(); renderStrip(); $('result').innerHTML = '';
+    S.stack = S.intra = S.seg = S.masks = S.meas = S.sens = null; S.sel = new Set(); S.edit = { add: {}, del: {} }; S.undo = []; renderStrip(); $('result').innerHTML = '';
     ['s3', 's4', 's5'].forEach((i) => $(i).classList.add('locked'));
   }
 
@@ -249,7 +249,7 @@
     return out;
   }
   async function extractAuto() {
-    const v = $('video'), fps = +$('fps').value, n = Math.min(600, Math.max(2, Math.floor(v.duration * fps)));
+    const v = $('video'), fps = +$('fps').value, n = Math.min(900, Math.max(2, Math.floor(v.duration * fps)));
     const times = Array.from({ length: n }, (_, i) => ((i + 0.5) / n) * v.duration);
     const raw = await sampleVideo(times, 'Reading slices');
     const samples = raw.map((r) => { const f = B.frameSignature(r.gray, S.W, S.H); return { t: r.t, gray: r.gray, sig: f.sig, sharp: f.sharp }; });
@@ -411,7 +411,7 @@
       buildStack(); ensureGeoDefaults();
       const g = resolveParams(); S.geo = Object.assign(S.geo || {}, { resolved: g });
       S.intra = B.computeIntra(S.stack, g.p); await tick();
-      S.seg = B.segment(S.stack, S.intra, g.p); S.sel = B.autoSelect(S.seg); S.sens = null;
+      S.seg = B.segment(S.stack, S.intra, g.p); S.sel = B.autoSelect(S.seg); S.sens = null; S.edit = { add: {}, del: {} }; S.undo = [];
       const okN = S.intra.filter((s) => s.ok).length;
       $('segInfo').textContent = `Skull found on ${okN}/${S.frames.length} slices · threshold grey ${S.seg.thr.toFixed(0)} ≈ ${fmt(B.grayToHu(S.seg.thr, g.p.win.W, g.p.win.L), 0)} HU on W${g.p.win.W}/L${g.p.win.L}` + (S.seg.ref != null ? ` (parenchyma peak grey ${S.seg.ref})` : '') + ` · ${S.seg.comps.length} candidate region(s)`;
       unlock('s4', 's5');
@@ -423,9 +423,9 @@
 
   function update() {
     if (!S.seg) return;
-    const p = S.seg.p; S.masks = B.selectionMasks(S.seg, S.sel); S.meas = B.measure(S.masks, S.stack.w, S.stack.h, p.pxMm, p.spacingMm);
+    const p = S.seg.p; S.masks = B.selectionMasks(S.seg, S.sel); applyEdits(); S.meas = B.measure(S.masks, S.stack.w, S.stack.h, p.pxMm, p.spacingMm);
     renderViewer(); renderBars(); renderResult();
-    clearTimeout(update.t); update.t = setTimeout(() => { if (!S.seg) return; S.sens = B.sensitivity(S.stack, S.seg, S.sel, 5); renderResult(); }, 450);
+    clearTimeout(update.t); update.t = setTimeout(() => { if (!S.seg) return; S.sens = hasEdits() ? null : B.sensitivity(S.stack, S.seg, S.sel, 5); renderResult(); }, 450);
   }
 
   /* ------------------------------------------------------------------- viewer */
@@ -439,8 +439,9 @@
       let r = g[i], gg = g[i], b = g[i];
       if (seg) {
         const l = seg.labels[z * wh + i];
+        if (!l && S.masks && S.masks[z][i]) { r = r * (1 - a) + 255 * a; gg = gg * (1 - a); b = b * (1 - a); }
         if (l) {
-          const sel = S.sel.has(l);
+          const sel = S.masks ? S.masks[z][i] === 1 : S.sel.has(l);
           if (sel) { r = r * (1 - a) + 255 * a; gg = gg * (1 - a); b = b * (1 - a); }
           else if (showCand) { r = r * (1 - a * 0.7) + 240 * a * 0.7; gg = gg * (1 - a * 0.7) + 190 * a * 0.7; b = b * (1 - a * 0.7); }
         }
@@ -463,7 +464,69 @@
     const mx = Math.max(1, ...S.meas.areasPx);
     S.meas.areasPx.forEach((a, i) => { const d = document.createElement('div'); d.style.height = Math.max(2, (a / mx) * 100) + '%'; d.title = `slice ${i + 1}: ${(S.meas.areasMm2[i] / 100).toFixed(2)} cm²`; d.onclick = () => { S.z = i; $('slider').value = i; renderViewer(); }; if (i === S.z) d.className = 'cur'; el.appendChild(d); });
   }
+
+  /* ---------- manual marking: brush / eraser / grow, on top of the automatic selection ---------- */
+  function hasEdits() { return Object.keys(S.edit.add).length > 0 || Object.keys(S.edit.del).length > 0; }
+  function applyEdits() {
+    for (const k of Object.keys(S.edit.add)) { const z = +k, m = S.masks[z], a = S.edit.add[k]; if (m) for (let i = 0; i < m.length; i++) if (a[i]) m[i] = 1; }
+    for (const k of Object.keys(S.edit.del)) { const z = +k, m = S.masks[z], d = S.edit.del[k]; if (m) for (let i = 0; i < m.length; i++) if (d[i]) m[i] = 0; }
+  }
+  const editArr = (kind, z) => S.edit[kind][z] || (S.edit[kind][z] = new Uint8Array(S.stack.w * S.stack.h));
+  function pushUndo(z) { S.undo.push({ z, add: S.edit.add[z] ? S.edit.add[z].slice() : null, del: S.edit.del[z] ? S.edit.del[z].slice() : null }); if (S.undo.length > 60) S.undo.shift(); }
+  function undoEdit() {
+    const u = S.undo.pop(); if (!u) { toast('Nothing to undo'); return; }
+    if (u.add) S.edit.add[u.z] = u.add; else delete S.edit.add[u.z]; if (u.del) S.edit.del[u.z] = u.del; else delete S.edit.del[u.z];
+    S.z = u.z; $('slider').value = u.z; update();
+  }
+  function paint(z, x, y, r, erase) {
+    const w = S.stack.w, h = S.stack.h, A = editArr('add', z), D = editArr('del', z), r2 = r * r;
+    for (let yy = Math.max(0, Math.floor(y - r)); yy <= Math.min(h - 1, Math.ceil(y + r)); yy++) for (let xx = Math.max(0, Math.floor(x - r)); xx <= Math.min(w - 1, Math.ceil(x + r)); xx++) {
+      if ((xx - x) * (xx - x) + (yy - y) * (yy - y) > r2) continue; const i = yy * w + xx;
+      if (erase) { D[i] = 1; A[i] = 0; } else { A[i] = 1; D[i] = 0; }
+    }
+  }
+  /** Seeded 2D region growing from a tap: neighbours brighter than (segmentation threshold - slack), inside the skull. */
+  function grow(z, x, y) {
+    const w = S.stack.w, h = S.stack.h, g = S.seg ? blurSlice(z) : null, intra = S.seg.intra[z], thr = S.seg.thr - 14, x0 = Math.round(x), y0 = Math.round(y);
+    if (x0 < 0 || y0 < 0 || x0 >= w || y0 >= h) return;
+    let sx = x0, sy = y0, bv = -1; // best seed within 5 px of the tap (brightest)
+    for (let dy = -5; dy <= 5; dy++) for (let dx = -5; dx <= 5; dx++) { const xx = x0 + dx, yy = y0 + dy; if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue; if (g[yy * w + xx] > bv) { bv = g[yy * w + xx]; sx = xx; sy = yy; } }
+    if (bv < thr) { toast('Nothing bright enough here to grow from — use the brush.'); return; }
+    pushUndo(z); const A = editArr('add', z), D = editArr('del', z), seen = new Uint8Array(w * h), q = [sy * w + sx]; seen[q[0]] = 1; let n = 0;
+    const lim = 0.25 * w * h, ok = (i) => g[i] >= thr && (!intra.ok || intra.mask[i]);
+    for (let k = 0; k < q.length && n < lim; k++) {
+      const i = q[k]; A[i] = 1; D[i] = 0; n++; const px = i % w, py = (i / w) | 0;
+      for (const j of [px > 0 ? i - 1 : -1, px < w - 1 ? i + 1 : -1, py > 0 ? i - w : -1, py < h - 1 ? i + w : -1]) if (j >= 0 && !seen[j] && ok(j)) { seen[j] = 1; q.push(j); }
+    }
+    update();
+  }
+  function blurSlice(z) { S._bl = S._bl || {}; if (!S._bl[z] || S._bl.stack !== S.stack) { if (S._bl.stack !== S.stack) S._bl = { stack: S.stack }; S._bl[z] = B.blur(S.stack.slices[z], S.stack.w, S.stack.h, 1.2); } return S._bl[z]; }
+  function setEditTool(t) {
+    S.etool = t; document.querySelectorAll('#editTools button[data-t]').forEach((b) => b.classList.toggle('primary', b.dataset.t === t));
+    $('view').style.touchAction = (t === 'brush' || t === 'erase') ? 'none' : 'auto'; $('brushRow').hidden = !(t === 'brush' || t === 'erase');
+    $('editHint').textContent = { region: 'Tap a red region to exclude it (all slices), or a yellow candidate to include it.', brush: 'Paint over the haematoma on this slice with finger or mouse. Touch outside the picture to scroll the page.', erase: 'Rub out anything wrongly outlined on this slice.', grow: 'Tap inside the clot: the bright connected area on this slice is added.' }[t];
+  }
+  function initEdit() {
+    const v = $('view'); let drag = null;
+    const pos = (e) => { const r = v.getBoundingClientRect(); return [((e.clientX - r.left) / r.width) * v.width, ((e.clientY - r.top) / r.height) * v.height]; };
+    const radius = () => Math.max(1, +$('brushSize').value / 2);
+    v.addEventListener('pointerdown', (e) => {
+      if (!S.seg || S.tool === 'ruler') return; const t = S.etool;
+      if (t === 'brush' || t === 'erase') { e.preventDefault(); v.setPointerCapture(e.pointerId); pushUndo(S.z); drag = { z: S.z, erase: t === 'erase', last: null }; const [x, y] = pos(e); paint(S.z, x, y, radius(), drag.erase); drag.last = [x, y]; renderEditPreview(); }
+      else if (t === 'grow') { const [x, y] = pos(e); e.preventDefault(); grow(S.z, x, y); S.growDone = true; }
+    });
+    v.addEventListener('pointermove', (e) => { if (!drag) return; const [x, y] = pos(e), [lx, ly] = drag.last, n = Math.ceil(Math.hypot(x - lx, y - ly)); for (let k = 1; k <= n; k++) paint(drag.z, lx + ((x - lx) * k) / n, ly + ((y - ly) * k) / n, radius(), drag.erase); drag.last = [x, y]; renderEditPreview(); });
+    const end = () => { if (drag) { drag = null; update(); } }; v.addEventListener('pointerup', end); v.addEventListener('pointercancel', end);
+    document.querySelectorAll('#editTools button[data-t]').forEach((b) => { b.onclick = () => setEditTool(b.dataset.t); });
+    $('btnUndoEdit').onclick = undoEdit;
+    $('btnClearEdits').onclick = () => { S.edit = { add: {}, del: {} }; S.undo = []; update(); toast('Hand edits cleared'); };
+    $('brushSize').oninput = () => { $('brushSizeO').textContent = $('brushSize').value; };
+    setEditTool('region');
+  }
+  let prevT = 0;
+  function renderEditPreview() { const t = performance.now(); if (t - prevT < 40) return; prevT = t; S.masks = B.selectionMasks(S.seg, S.sel); applyEdits(); renderViewer(); }
   function viewerTap(ev) {
+    if (S.etool && S.etool !== 'region' && S.tool !== 'ruler') return; // brush/erase/grow are handled by pointer events
     const c = $('view'), r = c.getBoundingClientRect(), x = ((ev.clientX - r.left) / r.width) * c.width, y = ((ev.clientY - r.top) / r.height) * c.height;
     if (S.tool === 'ruler') return rulerTap(x, y);
     if (!S.seg) return;
@@ -481,6 +544,9 @@
   /* ------------------------------------------------------------------- result */
   function warningsList() {
     const w = [], g = S.geo.resolved, m = S.meas, seg = S.seg, n = S.frames.length;
+    const sp = seg ? seg.p.spacingMm : 5, extentMm = n * sp;
+    if (extentMm > 230) w.push(`${n} slices x ${fmt(sp, 1)} mm = ${Math.round(extentMm)} mm, taller than a head (about 150-220 mm). The real slice thickness is probably smaller (for a skull-base-to-vertex series of ${n} slices, roughly ${fmt(170 / n, 1)}-${fmt(220 / n, 1)} mm). Enter the true thickness (and the number of images in the full series) in step 3, otherwise the volume is over-estimated in proportion.`);
+    if (hasEdits()) w.push('The outline was edited by hand (brush / eraser / grow), so the +/-5 HU range is not shown.');
     if (g.warnings) w.push(...g.warnings);
     if (g.src.pxAssumed) w.push('Pixel size comes from an assumed skull width; adult intracranial width varies by roughly ±5–8 %, and the volume scales with its square (≈ ±10–16 %). Use the ruler for a measured scale.');
     if (/assum/.test(g.src.spacing)) w.push('Slice spacing is assumed (5 mm). Volume is directly proportional to it.');
@@ -503,7 +569,7 @@
     const el = $('result'); if (!S.meas || !S.geo.resolved) return;
     const m = S.meas, p = S.seg.p, g = S.geo.resolved, abc = m.abc;
     if (!m.nSlices) { el.innerHTML = '<div class="big">0 <small>mL</small></div><p>No haemorrhage region selected. Lower the threshold in Settings, or tap a yellow candidate on the slice viewer.</p>'; return; }
-    const sens = S.sens ? `${fmt(S.sens.lo)} – ${fmt(S.sens.hi)} mL` : 'computing…';
+    const sens = S.sens ? `${fmt(S.sens.lo)} – ${fmt(S.sens.hi)} mL` : (hasEdits() ? 'n/a (hand-edited)' : 'computing…');
     const cm = (v) => fmt(v / 10, 1);
     const warns = warningsList();
     el.innerHTML = `
@@ -621,7 +687,7 @@
     if (!S.src) return;
     $('btnDefault').disabled = true;
     try {
-            if (S.src.type === 'video') { setMode('auto'); $('dupAuto').checked = true; $('dupThr').disabled = true; $('fps').value = 6; }
+            if (S.src.type === 'video') { setMode('auto'); $('dupAuto').checked = true; $('dupThr').disabled = true; $('fps').value = 15; $('fpsO').textContent = 15; }
       document.querySelector('input[name=gmode][value=assume]').checked = true; applyGeoMode();
       autoCrop(true); computeWork();
       if (S.src.type === 'live') { if (S.frames.length < 2) { toast('Capture at least 2 slices first.'); $('btnDefault').disabled = false; return; } }
@@ -657,7 +723,7 @@
     $('prev').onclick = () => { S.z = Math.max(0, S.z - 1); $('slider').value = S.z; renderViewer(); };
     $('next').onclick = () => { S.z = Math.min(S.frames.length - 1, S.z + 1); $('slider').value = S.z; renderViewer(); };
     ['tIntra', 'tCand', 'opac'].forEach((i) => ($(i).oninput = renderViewer));
-    $('view').addEventListener('click', viewerTap);
+    $('view').addEventListener('click', viewerTap); initEdit();
     window.addEventListener('keydown', (e) => { if (e.target.tagName === 'INPUT' && e.target.type !== 'range') return; if (e.key === 'ArrowLeft') $('prev').click(); if (e.key === 'ArrowRight') $('next').click(); });
     $('btnDefault').onclick = runDefault;
     $('btnCopy').onclick = async () => { try { await navigator.clipboard.writeText(summaryText()); toast('Summary copied'); } catch (e) { download('behave-summary.txt', summaryText(), 'text/plain'); } };

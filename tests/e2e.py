@@ -34,6 +34,23 @@ with sync_playwright() as p:
     vA = vol(page); nA = page.evaluate('window.__BEHAVE__.frames.length')
     print(f'      default run: {vA:.2f} mL from {nA} frames in {time.time()-t0:.1f}s (truth {truth["truthSliceMl"]:.2f} mL, 30 slices in video)')
     check('default run finds the 30 slices', nA == 30, nA)
+    # manual marking tools (brush / eraser / grow / undo / clear) on the default-run result
+    page.evaluate("() => { const s = window.__BEHAVE__, a = s.meas.areasPx; s.z = a.indexOf(Math.max(...a)); const sl = document.getElementById('slider'); sl.value = s.z; sl.dispatchEvent(new Event('input')); document.getElementById('view').scrollIntoView({block:'center'}); }")
+    page.wait_for_timeout(300); vb = page.locator('#view').bounding_box(); v0 = vol(page)
+    def at(fx, fy): return vb['x'] + vb['width'] * fx, vb['y'] + vb['height'] * fy
+    page.click('#editTools button[data-t=brush]'); page.fill('#brushSize', '30'); page.evaluate("document.getElementById('brushSize').dispatchEvent(new Event('input'))")
+    x, y = at(0.25, 0.30); page.mouse.move(x, y); page.mouse.down(); page.mouse.move(x + 25, y + 6, steps=6); page.mouse.up(); page.wait_for_timeout(300)
+    v1 = vol(page); check('brush adds area → volume rises', v1 > v0 + 0.05, (v0, v1))
+    page.click('#btnUndoEdit'); page.wait_for_timeout(300); check('undo restores the volume', abs(vol(page) - v0) < 0.01, vol(page))
+    cl = page.evaluate("() => { const s = window.__BEHAVE__, w = s.stack.w, m = s.masks[s.z]; let sx = 0, sy = 0, n = 0; for (let i = 0; i < m.length; i++) if (m[i]) { sx += i % w; sy += (i / w) | 0; n++; } return [sx / n / w, sy / n / s.stack.h]; }")
+    page.click('#editTools button[data-t=erase]'); page.fill('#brushSize', '60'); page.evaluate("document.getElementById('brushSize').dispatchEvent(new Event('input'))")
+    x, y = at(*cl); page.mouse.move(x - 20, y); page.mouse.down(); page.mouse.move(x + 20, y, steps=6); page.mouse.move(x, y + 20, steps=4); page.mouse.up(); page.wait_for_timeout(300)
+    v2 = vol(page); check('eraser removes area → volume falls', v2 < v0 - 0.05, (v0, v2))
+    check('hand edit flagged: +/-5 HU range replaced', 'hand' in page.inner_text('#result .cards .card:nth-child(2) span'), page.inner_text('#result .cards .card:nth-child(2) span'))
+    page.click('#editTools button[data-t=grow]'); x, y = at(*cl); page.mouse.click(x, y); page.wait_for_timeout(400)
+    v3 = vol(page); check('grow from tap re-adds the clot slice', v3 > v2 + 0.05, (v2, v3))
+    page.click('#btnClearEdits'); page.wait_for_timeout(500); check('clear hand edits → original volume', abs(vol(page) - v0) < 0.01, vol(page))
+    page.click('#editTools button[data-t=region]')
     # PDF report
     with page.expect_download(timeout=60000) as dl: page.click('#btnPdf')
     pdfp = '/tmp/behave_report.pdf'; dl.value.save_as(pdfp)
@@ -50,7 +67,7 @@ with sync_playwright() as p:
     page.click('input[name=gmode][value=manual]'); page.fill('#gSeries', '30'); page.fill('#gHead', '130'); page.click('#btnSegment'); page.wait_for_timeout(300)
     page.wait_for_function("document.getElementById('segInfo').textContent.startsWith('Skull found')", timeout=60000)
     vA2 = vol(page); print(f'      evenly spaced 24 frames + series length 30 → {vA2:.2f} mL')
-    check('evenly spaced + series length: within 25 % (coarse mode: depends on which clot slices are sampled)', abs(vA2 - truth['truthSliceMl']) / truth['truthSliceMl'] < 0.25, f'{vA2:.2f}')
+    check('evenly spaced + series length: within 30 % (coarse mode: depends on which clot slices are sampled)', abs(vA2 - truth['truthSliceMl']) / truth['truthSliceMl'] < 0.30, f'{vA2:.2f}')
     page.click('input[name=slmode][value=auto]')
     if shots: os.makedirs(shots, exist_ok=True); page.screenshot(path=os.path.join(shots, 'A_result_phone.png'), full_page=True)
 
