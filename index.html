@@ -35,7 +35,7 @@
   </div>
   <div id="srcInfo" class="hint"></div>
   <div class="vwrap" id="videoWrap" hidden>
-    <video id="video" playsinline muted controls></video>
+    <video id="video" playsinline muted controls preload="auto"></video>
     <div class="row" id="liveRow" hidden>
       <button class="btn primary" id="btnLiveShot">Capture this slice</button>
       <button class="btn" id="btnLiveStop">Stop camera</button>
@@ -75,7 +75,7 @@
       <label>Number of slices <input type="number" id="nDefault" min="4" max="120" value="24"></label>
     </div>
   </fieldset>
-  <div class="row"><button class="btn primary" id="btnExtract">Extract slices</button><span id="exProg" class="hint"></span></div>
+  <div class="row"><button class="btn primary" id="btnExtract">Extract slices</button><button class="btn" id="btnCancel" hidden>Cancel</button><span id="exProg" class="hint"></span></div>
   <progress id="exBar" max="100" value="0" hidden></progress>
   <div id="strip" class="strip"></div>
   <div id="stripInfo" class="hint"></div>
@@ -142,12 +142,12 @@
 <!-- 5 RESULT -->
 <section class="step locked" id="s5">
   <h2><span class="n">5</span> Result</h2>
-  <div id="result"></div>
   <div class="row">
     <button class="btn" id="btnCopy">Copy summary</button>
     <button class="btn" id="btnCsv">Download CSV</button>
     <button class="btn" id="btnPng">Save this slice (PNG)</button>
   </div>
+  <div id="result"></div>
 </section>
 </main>
 

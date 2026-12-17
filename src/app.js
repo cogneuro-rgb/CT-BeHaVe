@@ -46,6 +46,35 @@
   }
   const srcSize = (el) => (el.videoWidth ? [el.videoWidth, el.videoHeight] : [el.width, el.height]);
 
+  /**
+   * Sample a video by letting it play (muted, 2×) and grabbing a frame whenever playback passes each target time.
+   * Much more reliable on phones than frame-by-frame seeking (iOS/Android often never fire `seeked`).
+   */
+  async function playSample(v, times, onSample, onProgress) {
+    S.cancel = false; v.pause(); v.muted = true; v.playbackRate = 2;
+    try { v.currentTime = 0; } catch (e) { /* ignore */ }
+    await new Promise((r) => setTimeout(r, 150));
+    let i = 0, lastT = -1, lastMove = performance.now();
+    try { await v.play(); } catch (e) { throw new Error('the browser would not play the video (' + e.message + ')'); }
+    await new Promise((resolve, reject) => {
+      const step = () => {
+        if (S.cancel) { cleanup(); return reject(new Error('cancelled')); }
+        const t = v.currentTime;
+        if (t !== lastT) { lastT = t; lastMove = performance.now(); }
+        else if (performance.now() - lastMove > 8000) { cleanup(); return reject(new Error('video playback stalled')); }
+        while (i < times.length && t >= times[i]) { onSample(times[i], i); i++; if (onProgress) onProgress(i / times.length); }
+        if (i >= times.length || v.ended) { cleanup(); return resolve(); }
+        schedule();
+      };
+      const schedule = () => ('requestVideoFrameCallback' in v ? v.requestVideoFrameCallback(() => step()) : setTimeout(step, 30));
+      // requestVideoFrameCallback does not fire while paused/stalled, so a timer backs it up
+      const watchdog = setInterval(() => { if (v.paused && !v.ended && i < times.length) v.play().catch(() => {}); }, 1000);
+      const poll = setInterval(step, 250);
+      const cleanup = () => { clearInterval(watchdog); clearInterval(poll); v.pause(); };
+      schedule();
+    });
+  }
+
   function computeWork() {
     const cw = (S.crop.x1 - S.crop.x0) * S.full.w, ch = (S.crop.y1 - S.crop.y0) * S.full.h, k = MAXW / Math.max(cw, ch);
     S.W = Math.max(32, Math.round(cw * k)); S.H = Math.max(32, Math.round(ch * k));
@@ -146,19 +175,19 @@
     $('optAuto').hidden = m !== 'auto'; $('optManual').hidden = m !== 'manual'; $('optDefault').hidden = m !== 'default';
     $('btnExtract').hidden = m === 'manual' && S.src && S.src.type !== 'images';
   }
-  function progress(frac, text) { $('exBar').hidden = frac == null; if (frac != null) $('exBar').value = frac * 100; $('exProg').textContent = text || ''; }
+  function progress(frac, text) { $('exBar').hidden = frac == null; if (frac != null) $('exBar').value = frac * 100; $('exProg').textContent = text || ''; if (frac != null) $('exProg').scrollIntoView({ block: 'nearest' }); }
 
   async function extract() {
     if (!S.src) return;
-    $('btnExtract').disabled = true; computeWork(); S.frames = []; resetResults();
+    $('btnExtract').disabled = true; $('btnCancel').hidden = false; computeWork(); S.frames = []; resetResults();
     try {
       if (S.src.type === 'images') await extractImages();
       else if (S.src.type === 'video') {
         if (S.mode === 'auto') await extractAuto(); else if (S.mode === 'default') await extractDefault();
         else { toast('Manual mode: scrub the video and press “Capture current frame as slice”.'); }
       }
-    } catch (e) { console.error(e); toast('Extraction failed: ' + e.message); }
-    progress(null, ''); $('btnExtract').disabled = false; afterFrames();
+    } catch (e) { console.error(e); if (e.message !== 'cancelled') toast('Extraction failed: ' + e.message + '. Try Manual mode, or a shorter / MP4 video.', 7000); }
+    progress(null, ''); $('btnExtract').disabled = false; $('btnCancel').hidden = true; afterFrames();
   }
   async function extractImages() {
     const files = S.src.files;
@@ -169,21 +198,19 @@
   }
   async function extractAuto() {
     const v = $('video'), fps = +$('fps').value, n = Math.min(600, Math.max(2, Math.floor(v.duration * fps))), samples = [];
-    for (let i = 0; i < n; i++) {
-      const t = ((i + 0.5) / n) * v.duration; await seek(v, t);
-      const g = grabGray(v), f = B.frameSignature(g, S.W, S.H);
-      samples.push({ t, gray: g, sig: f.sig, sharp: f.sharp });
-      if (i % 3 === 0) { progress((i + 1) / n, `sampling ${i + 1}/${n}`); await tick(); }
-    }
+    const times = Array.from({ length: n }, (_, i) => ((i + 0.5) / n) * v.duration);
+    await playSample(v, times, (t) => { const g = grabGray(v), f = B.frameSignature(g, S.W, S.H); samples.push({ t, gray: g, sig: f.sig, sharp: f.sharp }); },
+      (fr) => progress(fr, `sampling ${Math.round(fr * 100)} %`));
+    if (samples.length < 2) throw new Error('no frames could be read from this video');
     const idx = B.selectDistinct(samples, { thr: $('dupAuto').checked ? 'auto' : +$('dupThr').value, maxFrames: 120 });
     if ($('dupAuto').checked) { $('dupThr').value = Math.min(5, idx.thr).toFixed(1); $('dupO').textContent = idx.thr.toFixed(2); }
     S.frames = idx.map((i) => ({ t: samples[i].t, gray: samples[i].gray }));
-    S.autoStats = { sampled: n, kept: idx.length, thr: idx.thr };
+    S.autoStats = { sampled: samples.length, kept: idx.length, thr: idx.thr };
     if (idx.length < 4) { S.frames = []; await extractDefault(); S.autoStats = null; toast('Too few distinct slices detected — fell back to evenly spaced frames.'); }
   }
   async function extractDefault() {
     const v = $('video'), n = Math.max(4, Math.min(120, +$('nDefault').value || 24)), ts = B.uniformTimes(v.duration, n);
-    for (let i = 0; i < n; i++) { await seek(v, ts[i]); S.frames.push({ t: ts[i], gray: grabGray(v) }); progress((i + 1) / n, `slice ${i + 1}/${n}`); if (i % 3 === 2) await tick(); }
+    await playSample(v, ts, (t) => S.frames.push({ t, gray: grabGray(v) }), (fr) => progress(fr, `slice ${S.frames.length}/${n}`));
   }
   function captureCurrent() {
     const v = $('video'); if (!S.src) return;
@@ -488,7 +515,7 @@
     document.querySelectorAll('input[name=slmode]').forEach((r) => (r.onchange = () => setMode(r.value)));
     $('dupAuto').onchange = () => ($('dupThr').disabled = $('dupAuto').checked); $('dupThr').disabled = true;
     $('fps').oninput = () => ($('fpsO').textContent = $('fps').value); $('dupThr').oninput = () => ($('dupO').textContent = (+$('dupThr').value).toFixed(1));
-    $('btnExtract').onclick = extract; $('btnCapture').onclick = captureCurrent;
+    $('btnExtract').onclick = extract; $('btnCancel').onclick = () => { S.cancel = true; }; $('btnCapture').onclick = captureCurrent;
     $('btnClearFrames').onclick = () => { S.frames = []; renderStrip(); resetResults(); };
     document.querySelectorAll('input[name=gmode]').forEach((r) => (r.onchange = applyGeoMode));
     ['gSpacing', 'gSeries'].forEach((i) => ($(i).oninput = updateGeoInfo));
