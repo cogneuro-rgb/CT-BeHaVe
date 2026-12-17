@@ -89,6 +89,8 @@
   const naturalSort = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true });
 
   /* ------------------------------------------------------------------- inputs */
+  /** Phones decode no frame until the video has played once. Play for a moment, then pause. */
+  async function prime(v) { try { v.muted = true; await v.play(); await sleep(350); v.pause(); } catch (e) { /* the sampler reports real problems later */ } }
   async function loadVideo(file) {
     stopLive();
     const v = $('video'); if (v.dataset.url) URL.revokeObjectURL(v.dataset.url);
@@ -97,7 +99,7 @@
     try {
       await once(v, 'loadedmetadata', 15000);
       if (!isFinite(v.duration)) { v.currentTime = 1e7; await once(v, 'durationchange', 4000).catch(() => {}); await once(v, 'seeked', 4000).catch(() => {}); v.currentTime = 0; }
-      await seek(v, v.duration * 0.5);
+      await prime(v); await seek(v, v.duration * 0.5); await sleep(250);
     } catch (e) { toast('Could not read this video (' + e.message + '). Try an MP4 (H.264) or WebM file.'); return; }
     S.src = { type: 'video', name: file.name }; S.full = { w: v.videoWidth, h: v.videoHeight };
     $('srcInfo').textContent = `${file.name} — ${v.videoWidth}×${v.videoHeight}, ${v.duration.toFixed(1)} s`;
@@ -145,12 +147,30 @@
   /* --------------------------------------------------------------------- crop */
   function drawCrop() {
     const c = $('cropCanvas'), p = S.preview; if (!p) return;
-    c.width = p.width; c.height = p.height;
-    const x = c.getContext('2d'); x.drawImage(p, 0, 0);
-    const { x0, y0, x1, y1 } = S.crop, W = c.width, H = c.height;
-    x.fillStyle = 'rgba(0,0,0,.55)';
-    x.fillRect(0, 0, W, y0 * H); x.fillRect(0, y1 * H, W, H - y1 * H); x.fillRect(0, y0 * H, x0 * W, (y1 - y0) * H); x.fillRect(x1 * W, y0 * H, W - x1 * W, (y1 - y0) * H);
-    x.strokeStyle = '#6fe3d3'; x.lineWidth = Math.max(2, W / 300); x.strokeRect(x0 * W, y0 * H, (x1 - x0) * W, (y1 - y0) * H);
+    if (c.width !== p.width || c.height !== p.height) { c.width = p.width; c.height = p.height; }
+    c.getContext('2d').drawImage(p, 0, 0); placeFrame();
+  }
+  function placeFrame() {
+    const f = $('cropFrame'), { x0, y0, x1, y1 } = S.crop;
+    f.style.left = x0 * 100 + '%'; f.style.top = y0 * 100 + '%'; f.style.width = (x1 - x0) * 100 + '%'; f.style.height = (y1 - y0) * 100 + '%';
+  }
+  /** Drag the green frame to move it, drag a corner dot to resize. Touching outside the frame still scrolls the page. */
+  function initCropDrag() {
+    const frame = $('cropFrame'), wrap = $('cropWrap'), clamp = (v, a, b) => Math.max(a, Math.min(b, v)); let d = null;
+    frame.addEventListener('pointerdown', (e) => {
+      const r = wrap.getBoundingClientRect(); d = { h: e.target.dataset.h || 'move', x: e.clientX, y: e.clientY, w: r.width, hh: r.height, c: Object.assign({}, S.crop) };
+      frame.setPointerCapture(e.pointerId); e.preventDefault();
+    });
+    frame.addEventListener('pointermove', (e) => {
+      if (!d) return; const dx = (e.clientX - d.x) / d.w, dy = (e.clientY - d.y) / d.hh, c = Object.assign({}, d.c), MIN = 0.1;
+      if (d.h === 'move') { const w = c.x1 - c.x0, h = c.y1 - c.y0; c.x0 = clamp(d.c.x0 + dx, 0, 1 - w); c.y0 = clamp(d.c.y0 + dy, 0, 1 - h); c.x1 = c.x0 + w; c.y1 = c.y0 + h; }
+      else {
+        if (d.h.includes('l')) c.x0 = clamp(d.c.x0 + dx, 0, d.c.x1 - MIN); if (d.h.includes('r')) c.x1 = clamp(d.c.x1 + dx, d.c.x0 + MIN, 1);
+        if (d.h.includes('t')) c.y0 = clamp(d.c.y0 + dy, 0, d.c.y1 - MIN); if (d.h.includes('b')) c.y1 = clamp(d.c.y1 + dy, d.c.y0 + MIN, 1);
+      }
+      S.crop = c; placeFrame(); syncSliders();
+    });
+    const end = () => { d = null; }; frame.addEventListener('pointerup', end); frame.addEventListener('pointercancel', end);
   }
   function syncSliders() { $('cropL').value = S.crop.x0 * 100; $('cropR').value = S.crop.x1 * 100; $('cropT').value = S.crop.y0 * 100; $('cropB').value = S.crop.y1 * 100; }
   function autoCrop(silent) {
@@ -175,19 +195,20 @@
     $('optAuto').hidden = m !== 'auto'; $('optManual').hidden = m !== 'manual'; $('optDefault').hidden = m !== 'default';
     $('btnExtract').hidden = m === 'manual' && S.src && S.src.type !== 'images';
   }
-  function progress(frac, text) { $('exBar').hidden = frac == null; if (frac != null) $('exBar').value = frac * 100; $('exProg').textContent = text || ''; if (frac != null) $('exProg').scrollIntoView({ block: 'nearest' }); }
+  function status(text, err) { const e = $('exProg'); e.hidden = !text; e.textContent = text || ''; e.classList.toggle('err', !!err); }
+  function progress(frac, text) { $('exBar').hidden = frac == null; if (frac != null) $('exBar').value = frac * 100; if (text) status(text); }
 
   async function extract() {
     if (!S.src) return;
-    $('btnExtract').disabled = true; $('btnCancel').hidden = false; computeWork(); S.frames = []; resetResults();
+    $('btnExtract').disabled = true; $('btnCancel').hidden = false; computeWork(); S.frames = []; resetResults(); status('Starting…');
     try {
       if (S.src.type === 'images') await extractImages();
       else if (S.src.type === 'video') {
         if (S.mode === 'auto') await extractAuto(); else if (S.mode === 'default') await extractDefault();
         else { toast('Manual mode: scrub the video and press “Capture current frame as slice”.'); }
       }
-    } catch (e) { console.error(e); if (e.message !== 'cancelled') toast('Extraction failed: ' + e.message + '. Try Manual mode, or a shorter / MP4 video.', 7000); }
-    progress(null, ''); $('btnExtract').disabled = false; $('btnCancel').hidden = true; afterFrames();
+    } catch (e) { console.error(e); if (e.message === 'cancelled') status('Cancelled.'); else status('Could not read slices automatically: ' + e.message + '.\nUse “Manual” (scrub the video, tap Capture on each slice) or “Choose images”.', true); }
+    progress(null, ''); if (S.frames.length) status(''); $('btnExtract').disabled = false; $('btnCancel').hidden = true; afterFrames();
   }
   async function extractImages() {
     const files = S.src.files;
@@ -196,12 +217,43 @@
       progress((i + 1) / files.length, `image ${i + 1}/${files.length}`); if (i % 4 === 3) await tick();
     }
   }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  /** Seek-based sampler with short timeouts: the fallback when playback sampling fails. */
+  async function seekSample(v, times, onProgress) {
+    const out = []; let fails = 0;
+    for (let i = 0; i < times.length; i++) {
+      if (S.cancel) throw new Error('cancelled');
+      const t = times[i], ok = await new Promise((res) => {
+        const to = setTimeout(() => { v.removeEventListener('seeked', h); res(false); }, 2500), h = () => { clearTimeout(to); res(true); };
+        v.addEventListener('seeked', h, { once: true }); try { v.currentTime = Math.min(t, v.duration - 0.05); } catch (e) { clearTimeout(to); res(false); }
+      });
+      if (!ok) { if (++fails >= 3 && !out.length) throw new Error('this browser does not let the page step through the video'); continue; }
+      await sleep(30); out.push({ t, gray: grabGray(v) }); onProgress((i + 1) / times.length);
+    }
+    return out;
+  }
+  /** Returns [{t, gray}] for the target times — playback first (works on most phones), then seeking. */
+  async function sampleVideo(times, label) {
+    const v = $('video'); let out = [];
+    status(`${label}: playing the video to read frames…`);
+    try {
+      await playSample(v, times, (t) => out.push({ t, gray: grabGray(v) }), (fr) => progress(fr, `${label}: ${Math.round(fr * 100)} %  (${out.length} frames)`));
+      if (out.length >= 2) return out;
+      throw new Error('too few frames');
+    } catch (e) {
+      if (e.message === 'cancelled') throw e;
+      status(`Playback sampling failed (${e.message}). Trying frame-stepping…`); out = [];
+    }
+    out = await seekSample(v, times, (fr) => progress(fr, `${label} (frame-stepping): ${Math.round(fr * 100)} %`));
+    if (out.length < 2) throw new Error('no frames could be read from this video');
+    return out;
+  }
   async function extractAuto() {
-    const v = $('video'), fps = +$('fps').value, n = Math.min(600, Math.max(2, Math.floor(v.duration * fps))), samples = [];
+    const v = $('video'), fps = +$('fps').value, n = Math.min(600, Math.max(2, Math.floor(v.duration * fps)));
     const times = Array.from({ length: n }, (_, i) => ((i + 0.5) / n) * v.duration);
-    await playSample(v, times, (t) => { const g = grabGray(v), f = B.frameSignature(g, S.W, S.H); samples.push({ t, gray: g, sig: f.sig, sharp: f.sharp }); },
-      (fr) => progress(fr, `sampling ${Math.round(fr * 100)} %`));
-    if (samples.length < 2) throw new Error('no frames could be read from this video');
+    const raw = await sampleVideo(times, 'Reading slices');
+    const samples = raw.map((r) => { const f = B.frameSignature(r.gray, S.W, S.H); return { t: r.t, gray: r.gray, sig: f.sig, sharp: f.sharp }; });
+    status('Choosing distinct slices…');
     const idx = B.selectDistinct(samples, { thr: $('dupAuto').checked ? 'auto' : +$('dupThr').value, maxFrames: 120 });
     if ($('dupAuto').checked) { $('dupThr').value = Math.min(5, idx.thr).toFixed(1); $('dupO').textContent = idx.thr.toFixed(2); }
     S.frames = idx.map((i) => ({ t: samples[i].t, gray: samples[i].gray }));
@@ -210,7 +262,7 @@
   }
   async function extractDefault() {
     const v = $('video'), n = Math.max(4, Math.min(120, +$('nDefault').value || 24)), ts = B.uniformTimes(v.duration, n);
-    await playSample(v, ts, (t) => S.frames.push({ t, gray: grabGray(v) }), (fr) => progress(fr, `slice ${S.frames.length}/${n}`));
+    S.frames = (await sampleVideo(ts, 'Reading slices')).map((r) => ({ t: r.t, gray: r.gray }));
   }
   function captureCurrent() {
     const v = $('video'); if (!S.src) return;
@@ -470,11 +522,89 @@
   }
   function summaryText() {
     const m = S.meas, p = S.seg.p, g = S.geo.resolved, a = m.abc;
-    return [`BEHaVE v${B.version} — intracerebral haemorrhage volume estimate (research prototype, not a medical device)`,
+    return [`CT-BeHaVe v${B.version} — intracerebral haemorrhage volume estimate (research prototype, not a medical device)`,
       `Volume (planimetric): ${fmt(m.volMl)} mL${S.sens ? ` (threshold ±5 HU: ${fmt(S.sens.lo)}–${fmt(S.sens.hi)} mL)` : ''}`,
       a ? `ABC/2: ${fmt(a.volMl)} mL  (A ${fmt(a.Amm / 10)} × B ${fmt(a.Bmm / 10)} × C ${fmt(a.Cmm / 10)} cm)` : '',
       `Slices: ${S.frames.length} used, haematoma on ${m.nSlices}; spacing ${fmt(p.spacingMm, 2)} mm (${g.src.spacing}); pixel ${p.pxMm.toFixed(3)} mm (${g.src.px}); threshold grey ${S.seg.thr.toFixed(0)}`,
       'Caveats: ' + warningsList().join(' | ')].filter(Boolean).join('\n');
+  }
+
+  /* ---------- PDF report ---------- */
+  const LOGO_KEY = 'behave-logo';
+  function defaultLogo() { // simple vector mark; replace with the lab logo via the file picker
+    const c = document.createElement('canvas'); c.width = 300; c.height = 300; const x = c.getContext('2d');
+    x.fillStyle = '#fff'; x.fillRect(0, 0, 300, 300); x.fillStyle = '#0b4f6c'; x.beginPath(); x.arc(150, 150, 140, 0, 7); x.fill();
+    x.strokeStyle = '#fff'; x.lineWidth = 8; x.beginPath(); x.ellipse(150, 140, 78, 92, 0, 0, 7); x.stroke();
+    x.beginPath(); x.moveTo(150, 52); x.lineTo(150, 228); x.stroke(); x.fillStyle = '#fff'; x.font = 'bold 44px Helvetica,Arial,sans-serif'; x.textAlign = 'center'; x.fillText('COPHE', 150, 275);
+    return c;
+  }
+  function logoCanvas() {
+    return new Promise((res) => {
+      let u = null; try { u = localStorage.getItem(LOGO_KEY); } catch (e) { /* no storage */ }
+      if (!u) return res(defaultLogo());
+      const im = new Image(); im.onload = () => { const c = document.createElement('canvas'); c.width = im.width; c.height = im.height; const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0); res(c); }; im.onerror = () => res(defaultLogo()); im.src = u;
+    });
+  }
+  function setLogoFile(file) {
+    const r = new FileReader(); r.onload = () => { const im = new Image(); im.onload = () => { const k = Math.min(1, 400 / Math.max(im.width, im.height)), c = document.createElement('canvas'); c.width = Math.round(im.width * k); c.height = Math.round(im.height * k); const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0, c.width, c.height); try { localStorage.setItem(LOGO_KEY, c.toDataURL('image/jpeg', 0.9)); } catch (e) { /* keep for this session only */ } toast('Logo set for the PDF report'); }; im.src = r.result; }; r.readAsDataURL(file);
+  }
+  /** One slice as a JPEG data URL: grey CT with the selected haematoma outlined in red. */
+  function sliceJpeg(z, scale) {
+    const w = S.stack.w, h = S.stack.h, g = S.stack.slices[z], m = S.masks[z], c = document.createElement('canvas'); c.width = w * scale; c.height = h * scale; const x = c.getContext('2d');
+    const t = document.createElement('canvas'); t.width = w; t.height = h; const tx = t.getContext('2d'), im = tx.createImageData(w, h);
+    for (let i = 0, j = 0; i < w * h; i++, j += 4) { im.data[j] = im.data[j + 1] = im.data[j + 2] = g[i]; im.data[j + 3] = 255; }
+    tx.putImageData(im, 0, 0); x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high'; x.drawImage(t, 0, 0, c.width, c.height);
+    x.fillStyle = '#ff1f1f';
+    for (let yy = 0; yy < h; yy++) for (let xx = 0; xx < w; xx++) { const i = yy * w + xx; if (m[i] && (!m[i - 1] || !m[i + 1] || !m[i - w] || !m[i + w] || xx === 0 || yy === 0)) x.fillRect(xx * scale, yy * scale, scale, scale); }
+    return { url: c.toDataURL('image/jpeg', 0.92), w: c.width, h: c.height };
+  }
+  async function makePdf() {
+    if (!S.meas || !S.geo.resolved || !S.seg) { toast('Run the segmentation first.'); return; }
+    const P = window.BEHaVEPdf, pdf = new P.Pdf(), m = S.meas, p = S.seg.p, g = S.geo.resolved, a = m.abc, W = P.W, M = 40, teal = [11, 79, 108], red = [200, 30, 30], grey = [90, 90, 90];
+    const caseId = $('repCase').value.trim(), lab = $('repLab').value.trim(), now = new Date();
+    const lg = await logoCanvas(), lgJ = lg.toDataURL('image/jpeg', 0.92), lh = 54, lw = Math.min(110, (lg.width / lg.height) * lh);
+    const header = (title) => {
+      pdf.image(lgJ, lg.width, lg.height, M, 30, lw, lh); const tx = M + lw + 12;
+      pdf.text('CT-BeHaVe', tx, 52, { size: 20, bold: true, color: teal }); pdf.text(title, tx, 68, { size: 11, color: grey }); if (lab) pdf.text(lab, tx, 82, { size: 9, color: grey });
+      pdf.line(M, 94, W - M, 94, { width: 1.2, color: teal });
+    };
+    const footer = (n, N) => { pdf.line(M, 800, W - M, 800, { width: 0.4, color: [180, 180, 180] }); pdf.text('Research prototype - not a medical device - not clinically validated. Check every outline against the CT.', M, 814, { size: 7.5, color: grey }); pdf.text(`CT-BeHaVe v${B.version} - page ${n}/${N}`, W - M, 814, { size: 7.5, color: grey, align: 'right' }); };
+    const idx = []; for (let z = 0; z < m.areasPx.length; z++) if (m.areasPx[z] > 0) idx.push(z);
+    const cols = 3, rowsPer = 4, perPage = cols * rowsPer, gap = 10, cw = (W - 2 * M - gap * (cols - 1)) / cols, ch = 150, total = 1 + Math.ceil(idx.length / perPage);
+    // ---- page 1: summary
+    header('Intracerebral haemorrhage volume report');
+    let y = 118; pdf.text(`Date: ${now.toLocaleString()}`, M, y, { size: 9.5 }); if (caseId) pdf.text(`Case: ${caseId}`, W - M, y, { size: 9.5, bold: true, align: 'right' });
+    y += 14; pdf.text(`Source: ${S.src ? S.src.name || S.src.type : ''} - ${S.frames.length} slices used, haematoma on ${m.nSlices}`, M, y, { size: 9.5, color: grey });
+    y += 30; pdf.text('Haematoma volume (planimetric)', M, y, { size: 11, bold: true }); y += 36; pdf.text(`${fmt(m.volMl)} mL`, M, y, { size: 34, bold: true, color: red });
+    if (S.sens) pdf.text(`threshold +/-5 HU: ${fmt(S.sens.lo)} - ${fmt(S.sens.hi)} mL`, M + 190, y - 4, { size: 10, color: grey });
+    pdf.text(m.volMl >= 30 ? 'At or above the 30 mL ICH-score cut-off' : 'Below the 30 mL ICH-score cut-off', M + 190, y + 12, { size: 10, color: grey });
+    y += 28;
+    const rows = [
+      ['ABC/2 (Kothari) for comparison', a ? `${fmt(a.volMl)} mL  (A ${fmt(a.Amm / 10, 1)} x B ${fmt(a.Bmm / 10, 1)} x C ${fmt(a.Cmm / 10, 1)} cm)` : '-'],
+      ['Largest slice', a ? `slice ${a.sliceIndex + 1}, ${fmt(m.areasMm2[a.sliceIndex] / 100, 1)} cm2` : '-'],
+      ['Slice spacing', `${fmt(p.spacingMm, 2)} mm  (${g.src.spacing})`],
+      ['Pixel size', `${p.pxMm.toFixed(3)} mm/px  (${g.src.px})`], ['Pixel size source', String(g.src.px).slice(0, 90)],
+      ['Segmentation threshold', `grey ${S.seg.thr.toFixed(0)} (assumed window W80/L40)`],
+    ];
+    rows.forEach(([k, v], ri) => { pdf.rect(M, y - 11, W - 2 * M, 18, { fill: ri % 2 ? [255, 255, 255] : [244, 248, 250] }); pdf.text(k, M + 6, y + 2, { size: 9.5, bold: true }); pdf.text(v.length > 62 ? v.slice(0, v.indexOf('(') > 0 ? v.indexOf('(') : 62).trim() : v, M + 190, y + 2, { size: 9.5 }); y += 18; });
+    y += 14; pdf.text('Caveats', M, y, { size: 11, bold: true, color: teal }); y += 14;
+    for (const w of warningsList()) y = pdf.para('- ' + w.replace(/<[^>]+>/g, ''), M, y, W - 2 * M, { size: 9, color: grey }) + 2;
+    y += 8; pdf.text('Method', M, y, { size: 11, bold: true, color: teal }); y += 14;
+    y = pdf.para('Skull and intracranial space are found on each slice; voxels above a grey-level threshold set 15 HU over the parenchyma peak are kept as candidate blood; connected regions across slices are selected (largest by default, or as tapped by the operator). Volume = sum of (outlined area x slice spacing). The slice images that follow show the selected haematoma outlined in red.', M, y, W - 2 * M, { size: 9 });
+    footer(1, total);
+    // ---- slice pages
+    for (let k = 0; k < idx.length; k++) {
+      if (k % perPage === 0) { pdf.addPage(); header(`Slices with haematoma (outlined in red) - ${k + 1} to ${Math.min(k + perPage, idx.length)} of ${idx.length}`); }
+      const z = idx[k], pos = k % perPage, cx = M + (pos % cols) * (cw + gap), cy = 108 + Math.floor(pos / cols) * (ch + 34);
+      const j = sliceJpeg(z, 2), sc = Math.min(cw / j.w, ch / j.h), iw = j.w * sc, ih = j.h * sc;
+      pdf.rect(cx, cy, cw, ch, { fill: [0, 0, 0] }); pdf.image(j.url, j.w, j.h, cx + (cw - iw) / 2, cy + (ch - ih) / 2, iw, ih);
+      pdf.text(`Slice ${z + 1}`, cx, cy + ch + 11, { size: 9, bold: true }); pdf.text(`${fmt(m.areasMm2[z] / 100, 2)} cm2 - ${fmt((m.areasMm2[z] * p.spacingMm) / 1000, 2)} mL`, cx + cw, cy + ch + 11, { size: 8.5, color: grey, align: 'right' });
+      if ((k + 1) % perPage === 0 || k === idx.length - 1) footer(2 + Math.floor(k / perPage), total);
+      await new Promise((r) => setTimeout(r, 0)); // keep the page responsive
+    }
+    const bytes = pdf.build(), name = `CT-BeHaVe-report-${now.toISOString().slice(0, 10)}.pdf`;
+    const a2 = document.createElement('a'); a2.href = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' })); a2.download = name; document.body.appendChild(a2); a2.click(); a2.remove(); setTimeout(() => URL.revokeObjectURL(a2.href), 4000);
+    toast('PDF report saved');
   }
   function download(name, text, type) {
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
@@ -509,6 +639,8 @@
     $('btnLive').onclick = startLive; $('btnLiveStop').onclick = () => { stopLive(); $('videoWrap').hidden = true; };
     $('btnLiveShot').onclick = captureCurrent;
     ['cropL', 'cropR', 'cropT', 'cropB'].forEach((i) => ($(i).oninput = onCropSlider));
+    initCropDrag();
+    $('btnLockCrop').onclick = () => { const f = $('cropFrame'); f.classList.toggle('locked'); $('btnLockCrop').textContent = f.classList.contains('locked') ? '🔒 Frame locked (tap to unlock)' : '🔓 Lock frame'; };
     $('btnAutoCrop').onclick = () => autoCrop(false);
     $('btnFullCrop').onclick = () => { S.crop = { x0: 0, y0: 0, x1: 1, y1: 1 }; syncSliders(); drawCrop(); };
     $('btnGrab').onclick = () => { const v = $('video'); if (v.videoWidth) { S.preview = fullCanvas(v, v.videoWidth, v.videoHeight, 960); drawCrop(); autoCrop(true); } };
@@ -529,6 +661,9 @@
     window.addEventListener('keydown', (e) => { if (e.target.tagName === 'INPUT' && e.target.type !== 'range') return; if (e.key === 'ArrowLeft') $('prev').click(); if (e.key === 'ArrowRight') $('next').click(); });
     $('btnDefault').onclick = runDefault;
     $('btnCopy').onclick = async () => { try { await navigator.clipboard.writeText(summaryText()); toast('Summary copied'); } catch (e) { download('behave-summary.txt', summaryText(), 'text/plain'); } };
+    $('btnPdf').onclick = () => makePdf().catch((e) => toast('PDF failed: ' + e.message, 6000));
+    $('repLogo').onchange = (e) => e.target.files[0] && setLogoFile(e.target.files[0]);
+    $('repLogoClear').onclick = () => { try { localStorage.removeItem(LOGO_KEY); } catch (e) { /* none */ } toast('Default mark restored'); };
     $('btnCsv').onclick = () => S.meas && download('behave-slices.csv', csv(), 'text/csv');
     $('btnPng').onclick = () => { const c = document.createElement('canvas'); c.width = S.W * 2; c.height = S.H * 2; const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage($('view'), 0, 0, c.width, c.height); c.toBlob((b) => { const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = `behave-slice-${S.z + 1}.png`; a.click(); }); };
     setMode('auto'); drawCrop();

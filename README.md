@@ -1,10 +1,10 @@
-# BEHaVE — Brain Easy Haemorrhage Volume Estimator
+# CT-BeHaVe — Brain Easy Haemorrhage Volume Estimator
 
 ### ▶ **[Launch the app → cogneuro-rgb.github.io/behave](https://cogneuro-rgb.github.io/behave/)**
 Runs in any modern phone or desktop browser. Try it with the demo clips: [screen recording](https://cogneuro-rgb.github.io/behave/examples/synthetic_phantom_screen_recording.mp4) · [phone-style footage](https://cogneuro-rgb.github.io/behave/examples/synthetic_phantom_camera_style.mp4) (download, then *Choose video* → *Run default*; true volume ≈ 15.9 mL).
 
 **Offline phone + web app that estimates intracerebral haemorrhage (ICH) volume from a video or images of axial CT slices.**
-Film the radiology monitor while scrolling through the brain-window slices (or load a screen recording / image files) → BEHaVE
+Film the radiology monitor while scrolling through the brain-window slices (or load a screen recording / image files) → CT-BeHaVe
 picks the slices, finds the skull, outlines the haematoma automatically, and reports a volume. Everything runs in the browser on
 your own device — no server, no upload, works offline once loaded (installable as a PWA).
 
@@ -78,7 +78,7 @@ CHROME_PATH=/usr/bin/google-chrome python3 tests/e2e.py /tmp/e2e   # needs: pip 
 
 ```bash
 cd behave
-git init -b main && git add . && git commit -m "BEHaVE v0.1.0"
+git init -b main && git add . && git commit -m "CT-BeHaVe v0.1.0"
 gh repo create behave --public --source=. --push      # or create the repo on github.com and `git remote add` + `git push`
 ```
 Then **Settings → Pages → Source: GitHub Actions**. The `Deploy to GitHub Pages` workflow runs the tests and publishes

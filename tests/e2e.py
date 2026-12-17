@@ -34,6 +34,16 @@ with sync_playwright() as p:
     vA = vol(page); nA = page.evaluate('window.__BEHAVE__.frames.length')
     print(f'      default run: {vA:.2f} mL from {nA} frames in {time.time()-t0:.1f}s (truth {truth["truthSliceMl"]:.2f} mL, 30 slices in video)')
     check('default run finds the 30 slices', nA == 30, nA)
+    # PDF report
+    with page.expect_download(timeout=60000) as dl: page.click('#btnPdf')
+    pdfp = '/tmp/behave_report.pdf'; dl.value.save_as(pdfp)
+    try:
+        import pypdf
+        rd = pypdf.PdfReader(pdfp); txt = ' '.join(pg.extract_text() for pg in rd.pages); nimg = sum(len(pg.images) for pg in rd.pages)
+        check('PDF report: >=2 pages, title, volume, disclaimer', len(rd.pages) >= 2 and 'CT-BeHaVe' in txt and f'{vA:.1f}' in txt.replace(',', '') and 'not a medical device' in txt, (len(rd.pages), txt[:80]))
+        check('PDF report: logo + slice images embedded', nimg >= 4, nimg)
+    except ImportError:
+        check('PDF report downloaded', os.path.getsize(pdfp) > 5000)
     check('default run (all assumed) within 12 % of truth', abs(vA - truth['truthSliceMl']) / truth['truthSliceMl'] < 0.12, f'{vA:.2f}')
     # evenly-spaced mode needs the series length to correct spacing
     page.click('input[name=slmode][value=default]'); page.click('#btnExtract'); page.wait_for_function("document.querySelectorAll('#strip .th').length==24 && !document.getElementById('btnExtract').disabled", timeout=60000)
@@ -84,6 +94,26 @@ with sync_playwright() as p:
         page.evaluate(f"(async()=>{{const v=document.getElementById('video');v.currentTime={t};await new Promise(r=>v.addEventListener('seeked',r,{{once:true}}));}})()")
         page.click('#btnCapture')
     check('manual capture adds frames', page.evaluate('window.__BEHAVE__.frames.length') == 3)
+    # ---- Scenario D: draggable crop frame, scroll-friendly canvas, and the playback→seek fallback
+    page.set_input_files('#inVideo', vid); page.wait_for_function("document.getElementById('srcInfo').textContent.includes('scroll.webm')", timeout=20000); page.wait_for_timeout(800)
+    check('crop canvas does not block page scrolling (touch-action)', page.evaluate("getComputedStyle(document.getElementById('cropCanvas')).touchAction") != 'none')
+    page.click('#btnFullCrop'); page.evaluate("document.getElementById('cropWrap').scrollIntoView({block:'center'})"); page.wait_for_timeout(200); wb = page.locator('#cropWrap').bounding_box(); before = page.evaluate('window.__BEHAVE__.crop')
+    # drag bottom-right corner up-left, then drag the frame body
+    cx, cy = wb['x'] + wb['width'] - 3, wb['y'] + wb['height'] - 3
+    page.mouse.move(cx, cy); page.mouse.down(); page.mouse.move(cx - wb['width'] * 0.3, cy - wb['height'] * 0.3, steps=5); page.mouse.up()
+    mid = page.evaluate('window.__BEHAVE__.crop')
+    check('dragging a corner resizes the frame', mid['x1'] < before['x1'] - 0.2 and mid['y1'] < before['y1'] - 0.2, mid)
+    page.mouse.move(wb['x'] + wb['width'] * 0.3, wb['y'] + wb['height'] * 0.3); page.mouse.down(); page.mouse.move(wb['x'] + wb['width'] * 0.4, wb['y'] + wb['height'] * 0.35, steps=5); page.mouse.up()
+    after = page.evaluate('window.__BEHAVE__.crop')
+    check('dragging the frame moves it (size unchanged)', after['x0'] > mid['x0'] + 0.05 and abs((after['x1'] - after['x0']) - (mid['x1'] - mid['x0'])) < 1e-6, after)
+    page.click('#btnLockCrop'); check('lock freezes the frame', page.evaluate("getComputedStyle(document.getElementById('cropFrame')).pointerEvents") == 'none'); page.click('#btnLockCrop')
+    page.click('#btnAutoCrop')
+    # fallback: make video.play() always fail → app must fall back to frame stepping and still extract
+    page.evaluate("() => { HTMLMediaElement.prototype.play = function(){ return Promise.reject(new Error('play blocked (test)')); }; }")
+    page.click('input[name=slmode][value=default]'); page.fill('#nDefault', '12'); page.click('#btnExtract')
+    page.wait_for_function("document.querySelectorAll('#strip .th').length>0 && !document.getElementById('btnExtract').disabled", timeout=120000)
+    check('playback blocked → frame-stepping fallback still extracts slices', page.evaluate('window.__BEHAVE__.frames.length') == 12, page.evaluate('window.__BEHAVE__.frames.length'))
+    check('page can scroll (no scroll-lock after extraction)', page.evaluate("document.documentElement.scrollHeight > innerHeight"))
     check('no JavaScript errors', not errs, errs[:3])
     # service worker registered & offline reload
     page.wait_for_timeout(1000); sw = page.evaluate("navigator.serviceWorker.getRegistration().then(r=>!!r)")

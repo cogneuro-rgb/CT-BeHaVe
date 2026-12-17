@@ -4,16 +4,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0f3d4c">
-<meta name="description" content="BEHaVE — Brain Easy Haemorrhage Volume Estimator. Offline, in-browser estimate of intracerebral haemorrhage volume from a video or images of CT slices.">
+<meta name="description" content="CT-BeHaVe — Brain Easy Haemorrhage Volume Estimator. Offline, in-browser estimate of intracerebral haemorrhage volume from a video or images of CT slices.">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="stylesheet" href="src/style.css">
-<title>BEHaVE — Brain Easy Haemorrhage Volume Estimator</title>
+<title>CT-BeHaVe — Brain Easy Haemorrhage Volume Estimator</title>
 </head>
 <body>
 <header>
-  <div class="brand"><span class="logo">B<span>E</span>HaVE</span><span class="tag">Brain Easy Haemorrhage Volume Estimator</span></div>
+  <div class="brand"><span class="logo">CT-B<span>e</span>HaV<span>e</span></span><span class="tag">Brain Easy Haemorrhage Volume Estimator</span></div>
   <div class="badge" title="Everything runs on this device. No image is uploaded.">offline · private</div>
 </header>
 
@@ -47,14 +47,21 @@
 <!-- 2 SLICES -->
 <section class="step locked" id="s2">
   <h2><span class="n">2</span> Extract the slices</h2>
+  <p class="hint">Drag the <b style="color:#0b7a75">green frame</b> over the CT image; drag its corner dots to resize. Touch outside the frame to scroll the page.</p>
   <div class="cropbox">
-    <canvas id="cropCanvas"></canvas>
+    <div class="cropwrap" id="cropWrap">
+      <canvas id="cropCanvas"></canvas>
+      <div id="cropFrame"><i class="h tl" data-h="tl"></i><i class="h tr" data-h="tr"></i><i class="h bl" data-h="bl"></i><i class="h br" data-h="br"></i></div>
+    </div>
     <div class="cropctl">
-      <div class="row"><button class="btn" id="btnAutoCrop">Auto-find CT image</button><button class="btn" id="btnFullCrop">Full frame</button><button class="btn" id="btnGrab" title="Use the frame currently shown in the player">Use current video frame</button></div>
-      <label>Left <input type="range" id="cropL" min="0" max="90" value="0"></label>
-      <label>Right <input type="range" id="cropR" min="10" max="100" value="100"></label>
-      <label>Top <input type="range" id="cropT" min="0" max="90" value="0"></label>
-      <label>Bottom <input type="range" id="cropB" min="10" max="100" value="100"></label>
+      <div class="row"><button class="btn" id="btnAutoCrop">Auto-find CT image</button><button class="btn" id="btnFullCrop">Full frame</button><button class="btn" id="btnLockCrop">🔓 Lock frame</button></div>
+      <div class="row"><button class="btn" id="btnGrab" title="Use the frame currently shown in the player">Use current video frame</button></div>
+      <details class="adv"><summary>Fine-tune with sliders</summary>
+        <label>Left <input type="range" id="cropL" min="0" max="90" value="0"></label>
+        <label>Right <input type="range" id="cropR" min="10" max="100" value="100"></label>
+        <label>Top <input type="range" id="cropT" min="0" max="90" value="0"></label>
+        <label>Bottom <input type="range" id="cropB" min="10" max="100" value="100"></label>
+      </details>
     </div>
   </div>
   <fieldset>
@@ -75,7 +82,8 @@
       <label>Number of slices <input type="number" id="nDefault" min="4" max="120" value="24"></label>
     </div>
   </fieldset>
-  <div class="row"><button class="btn primary" id="btnExtract">Extract slices</button><button class="btn" id="btnCancel" hidden>Cancel</button><span id="exProg" class="hint"></span></div>
+  <div class="row"><button class="btn primary" id="btnExtract">Extract slices</button><button class="btn" id="btnCancel" hidden>Cancel</button></div>
+  <div id="exProg" class="status" role="status" aria-live="polite" hidden></div>
   <progress id="exBar" max="100" value="0" hidden></progress>
   <div id="strip" class="strip"></div>
   <div id="stripInfo" class="hint"></div>
@@ -146,17 +154,25 @@
     <button class="btn" id="btnCopy">Copy summary</button>
     <button class="btn" id="btnCsv">Download CSV</button>
     <button class="btn" id="btnPng">Save this slice (PNG)</button>
+    <button class="btn primary" id="btnPdf">📄 PDF report</button>
   </div>
+  <details class="adv" id="repOpts"><summary>PDF report options (logo, case ID)</summary>
+    <label>Case ID / note (optional, only printed in the PDF) <input type="text" id="repCase" maxlength="60" autocomplete="off"></label>
+    <label>Lab / institution line <input type="text" id="repLab" maxlength="120" value="COPHE Lab · Dept of Neurological Sciences · CMC Vellore"></label>
+    <label>Lab logo (PNG/JPG, kept on this device) <input type="file" id="repLogo" accept="image/*"></label>
+    <button class="btn" id="repLogoClear" type="button">Use default mark</button>
+  </details>
   <div id="result"></div>
 </section>
 </main>
 
 <footer>
-  <p>BEHaVE v<span id="ver"></span> · MIT licence · <a href="https://github.com/" id="ghLink">source on GitHub</a> · runs fully offline after first load.</p>
+  <p>CT-BeHaVe v<span id="ver"></span> · MIT licence · <a href="https://github.com/" id="ghLink">source on GitHub</a> · runs fully offline after first load.</p>
 </footer>
 
 <canvas id="work" hidden></canvas>
 <script src="src/core.js"></script>
+<script src="src/pdf.js"></script>
 <script src="src/app.js"></script>
 </body>
 </html>

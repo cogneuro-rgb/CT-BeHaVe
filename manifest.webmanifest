@@ -1,6 +1,6 @@
 {
-  "name": "BEHaVE — Brain Easy Haemorrhage Volume Estimator",
-  "short_name": "BEHaVE",
+  "name": "CT-BeHaVe — Brain Easy Haemorrhage Volume Estimator",
+  "short_name": "CT-BeHaVe",
   "description": "Offline estimate of intracerebral haemorrhage volume from a video or images of CT slices. Research prototype.",
   "start_url": "./index.html",
   "scope": "./",
