@@ -53,6 +53,7 @@ and an ellipsoidal clot of known size) and an end-to-end browser test that rende
 | **Run default** on a screen recording (everything assumed; 30 slices auto-detected) | 15.7 mL |
 | Auto slices + **OCR-extracted** spacing/window | 15.7 mL |
 | Image stack, assumed geometry | 15.6 mL |
+| Evenly spaced 24 of 30 frames + series length (coarse mode, varies ±20 % with which clot slices are hit — prefer Auto) | 14.6–18.9 mL |
 | Phone-style footage (keystone, blur, noise, dim whites, lifted blacks) | 16.4 mL (+3 %) |
 | Small noisy clot (2.4 mL, noise σ = 14) | 2.44 mL |
 
