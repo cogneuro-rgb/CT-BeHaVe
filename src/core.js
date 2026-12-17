@@ -1,0 +1,604 @@
+/*!
+ * BEHaVE core — Brain Easy Haemorrhage Volume Estimator
+ * Pure JavaScript, no dependencies. Works in the browser (window.BEHaVE) and Node (require).
+ *
+ * RESEARCH PROTOTYPE. Not a medical device. Not clinically validated.
+ *
+ * Image model: every slice is an 8-bit greyscale array (w*h) as displayed on a CT viewer in a
+ * "brain window" (assumed W80/L40 unless told otherwise). Real Hounsfield units are NOT available
+ * from a video of a screen, so everything below works on displayed grey levels.
+ */
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.BEHaVE = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  const B = { version: '0.1.0' };
+
+  /* ------------------------------------------------------------------ basics */
+
+  B.rgbaToGray = function (rgba, n) {
+    const g = new Uint8Array(n);
+    for (let i = 0, j = 0; i < n; i++, j += 4) {
+      g[i] = (rgba[j] * 299 + rgba[j + 1] * 587 + rgba[j + 2] * 114) / 1000;
+    }
+    return g;
+  };
+
+  function gaussKernel(sigma) {
+    const r = Math.max(1, Math.ceil(sigma * 3));
+    const k = new Float32Array(2 * r + 1);
+    let s = 0;
+    for (let i = -r; i <= r; i++) { const v = Math.exp(-(i * i) / (2 * sigma * sigma)); k[i + r] = v; s += v; }
+    for (let i = 0; i < k.length; i++) k[i] /= s;
+    return { k, r };
+  }
+
+  /** Separable Gaussian blur → Float32Array. sigma in pixels. */
+  B.blur = function (src, w, h, sigma) {
+    const n = w * h;
+    if (!(sigma > 0.05)) { const o = new Float32Array(n); for (let i = 0; i < n; i++) o[i] = src[i]; return o; }
+    const { k, r } = gaussKernel(sigma);
+    const tmp = new Float32Array(n), out = new Float32Array(n);
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      for (let x = 0; x < w; x++) {
+        let s = 0;
+        for (let i = -r; i <= r; i++) {
+          let xx = x + i; if (xx < 0) xx = 0; else if (xx >= w) xx = w - 1;
+          s += src[row + xx] * k[i + r];
+        }
+        tmp[row + x] = s;
+      }
+    }
+    for (let x = 0; x < w; x++) {
+      for (let y = 0; y < h; y++) {
+        let s = 0;
+        for (let i = -r; i <= r; i++) {
+          let yy = y + i; if (yy < 0) yy = 0; else if (yy >= h) yy = h - 1;
+          s += tmp[yy * w + x] * k[i + r];
+        }
+        out[y * w + x] = s;
+      }
+    }
+    return out;
+  };
+
+  /* ------------------------------------------------------------ morphology */
+
+  const INF = 1e20;
+  function edt1d(f, n, d, v, z) {
+    let k = 0; v[0] = 0; z[0] = -INF; z[1] = INF;
+    for (let q = 1; q < n; q++) {
+      let s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
+      while (s <= z[k]) { k--; s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]); }
+      k++; v[k] = q; z[k] = s; z[k + 1] = INF;
+    }
+    k = 0;
+    for (let q = 0; q < n; q++) {
+      while (z[k + 1] < q) k++;
+      const dq = q - v[k]; d[q] = dq * dq + f[v[k]];
+    }
+  }
+
+  /** Squared Euclidean distance from every pixel to the nearest pixel whose mask value equals `feature`. */
+  B.edtSq = function (mask, w, h, feature) {
+    const out = new Float64Array(w * h);
+    for (let i = 0; i < out.length; i++) out[i] = mask[i] === feature ? 0 : INF;
+    const m = Math.max(w, h);
+    const f = new Float64Array(m), d = new Float64Array(m), v = new Int32Array(m), z = new Float64Array(m + 1);
+    for (let x = 0; x < w; x++) {
+      for (let y = 0; y < h; y++) f[y] = out[y * w + x];
+      edt1d(f, h, d, v, z);
+      for (let y = 0; y < h; y++) out[y * w + x] = d[y];
+    }
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) f[x] = out[y * w + x];
+      edt1d(f, w, d, v, z);
+      for (let x = 0; x < w; x++) out[y * w + x] = d[x];
+    }
+    return out;
+  };
+
+  B.erode = function (mask, w, h, r) {
+    const o = new Uint8Array(w * h);
+    if (r <= 0) { o.set(mask); return o; }
+    let any = false; for (let i = 0; i < mask.length; i++) if (mask[i]) { any = true; break; }
+    if (!any) return o;
+    // pixels outside the image count as foreground so the image border does not erode the mask
+    const W = w + 2, H = h + 2, pad = new Uint8Array(W * H).fill(1);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) pad[(y + 1) * W + x + 1] = mask[y * w + x] ? 1 : 0;
+    const d = B.edtSq(pad, W, H, 0), r2 = r * r;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) o[y * w + x] = mask[y * w + x] && d[(y + 1) * W + x + 1] > r2 ? 1 : 0;
+    return o;
+  };
+
+  B.dilate = function (mask, w, h, r) {
+    const o = new Uint8Array(w * h);
+    if (r <= 0) { o.set(mask); return o; }
+    let any = false; for (let i = 0; i < mask.length; i++) if (mask[i]) { any = true; break; }
+    if (!any) return o;
+    const d = B.edtSq(mask, w, h, 1), r2 = r * r;
+    for (let i = 0; i < o.length; i++) o[i] = d[i] <= r2 ? 1 : 0;
+    return o;
+  };
+
+  B.open = (m, w, h, r) => B.dilate(B.erode(m, w, h, r), w, h, r);
+  B.close = (m, w, h, r) => B.erode(B.dilate(m, w, h, r), w, h, r);
+
+  /** Fill holes (4-connected background flood from the border). */
+  B.fillHoles = function (mask, w, h) {
+    const bg = new Uint8Array(w * h), q = new Int32Array(w * h);
+    let qh = 0, qt = 0;
+    const push = (i) => { if (!mask[i] && !bg[i]) { bg[i] = 1; q[qt++] = i; } };
+    for (let x = 0; x < w; x++) { push(x); push((h - 1) * w + x); }
+    for (let y = 0; y < h; y++) { push(y * w); push(y * w + w - 1); }
+    while (qh < qt) {
+      const i = q[qh++], x = i % w, y = (i / w) | 0;
+      if (x > 0) push(i - 1); if (x < w - 1) push(i + 1);
+      if (y > 0) push(i - w); if (y < h - 1) push(i + w);
+    }
+    const o = new Uint8Array(w * h);
+    for (let i = 0; i < o.length; i++) o[i] = bg[i] ? 0 : 1;
+    return o;
+  };
+
+  /**
+   * Connected components on a w*h*d volume, 6-connectivity (4 in 2D when d=1).
+   * Returns { labels:Int32Array (0=background), sizes:[0,n1,n2…], count }.
+   */
+  B.labelVolume = function (mask, w, h, d) {
+    const n = w * h * d, labels = new Int32Array(n), q = new Int32Array(n), wh = w * h;
+    const sizes = [0]; let count = 0;
+    for (let s = 0; s < n; s++) {
+      if (!mask[s] || labels[s]) continue;
+      count++; let qh = 0, qt = 0, size = 0;
+      labels[s] = count; q[qt++] = s;
+      while (qh < qt) {
+        const i = q[qh++]; size++;
+        const z = (i / wh) | 0, r = i - z * wh, y = (r / w) | 0, x = r - y * w;
+        let j;
+        if (x > 0 && mask[j = i - 1] && !labels[j]) { labels[j] = count; q[qt++] = j; }
+        if (x < w - 1 && mask[j = i + 1] && !labels[j]) { labels[j] = count; q[qt++] = j; }
+        if (y > 0 && mask[j = i - w] && !labels[j]) { labels[j] = count; q[qt++] = j; }
+        if (y < h - 1 && mask[j = i + w] && !labels[j]) { labels[j] = count; q[qt++] = j; }
+        if (z > 0 && mask[j = i - wh] && !labels[j]) { labels[j] = count; q[qt++] = j; }
+        if (z < d - 1 && mask[j = i + wh] && !labels[j]) { labels[j] = count; q[qt++] = j; }
+      }
+      sizes.push(size);
+    }
+    return { labels, sizes, count };
+  };
+
+  /* ------------------------------------------------------------- geometry */
+
+  B.convexHull = function (points) {
+    const pts = points.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const u = []; for (const p of pts) if (!u.length || u[u.length - 1][0] !== p[0] || u[u.length - 1][1] !== p[1]) u.push(p);
+    if (u.length < 3) return u;
+    const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    const lo = []; for (const p of u) { while (lo.length >= 2 && cross(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); }
+    const up = []; for (let i = u.length - 1; i >= 0; i--) { const p = u[i]; while (up.length >= 2 && cross(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(p); }
+    lo.pop(); up.pop(); return lo.concat(up);
+  };
+
+  /** Pixel-corner points of the boundary of a mask (for exact Feret / hull measurements). */
+  B.boundaryCorners = function (mask, w, h) {
+    const pts = [];
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      if (!mask[y * w + x]) continue;
+      if (x === 0 || y === 0 || x === w - 1 || y === h - 1 || !mask[y * w + x - 1] || !mask[y * w + x + 1] || !mask[(y - 1) * w + x] || !mask[(y + 1) * w + x]) {
+        pts.push([x, y], [x + 1, y], [x, y + 1], [x + 1, y + 1]);
+      }
+    }
+    return pts;
+  };
+
+  /** Smallest caliper width of a convex polygon (px). */
+  B.minCaliperWidth = function (hull) {
+    const n = hull.length; if (n < 3) return 0;
+    let best = Infinity;
+    for (let i = 0; i < n; i++) {
+      const a = hull[i], b = hull[(i + 1) % n], dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1;
+      let mx = 0;
+      for (let j = 0; j < n; j++) mx = Math.max(mx, Math.abs((hull[j][0] - a[0]) * dy - (hull[j][1] - a[1]) * dx) / L);
+      if (mx < best) best = mx;
+    }
+    return best;
+  };
+
+  function fillPolygon(poly, w, h) {
+    const out = new Uint8Array(w * h), n = poly.length; if (n < 3) return out;
+    for (let y = 0; y < h; y++) {
+      const yc = y + 0.5, xs = [];
+      for (let i = 0; i < n; i++) {
+        const a = poly[i], b = poly[(i + 1) % n];
+        if ((a[1] <= yc && b[1] > yc) || (b[1] <= yc && a[1] > yc)) xs.push(a[0] + (yc - a[1]) / (b[1] - a[1]) * (b[0] - a[0]));
+      }
+      xs.sort((p, q) => p - q);
+      for (let k = 0; k + 1 < xs.length; k += 2) {
+        const x0 = Math.max(0, Math.ceil(xs[k] - 0.5)), x1 = Math.min(w - 1, Math.floor(xs[k + 1] - 0.5));
+        for (let x = x0; x <= x1; x++) out[y * w + x] = 1;
+      }
+    }
+    return out;
+  }
+
+  /* ---------------------------------------------------- skull / intracranial */
+
+  /**
+   * Intracranial mask of one slice. The skull is the largest near-saturated (bone) component(s) of a brain-window
+   * image. The intracranial cavity is the region the skull encloses (morphological closing + hole filling, with a
+   * convex-hull fallback when the ring is broken), minus the skull itself.
+   * opts: { boneThr=240, closePx=4 }
+   */
+  B.intracranialMask = function (gray, w, h, opts) {
+    opts = opts || {};
+    const boneThr = opts.boneThr || 240, closePx = opts.closePx || 4;
+    const g = B.blur(gray, w, h, 0.8);
+    const bone = new Uint8Array(w * h);
+    for (let i = 0; i < bone.length; i++) bone[i] = g[i] >= boneThr ? 1 : 0;
+    const L = B.labelVolume(bone, w, h, 1);
+    const res = { mask: new Uint8Array(w * h), skull: null, ok: false, areaPx: 0, widthPx: 0 };
+    if (!L.count) return res;
+    let maxSize = 0; for (let i = 1; i <= L.count; i++) maxSize = Math.max(maxSize, L.sizes[i]);
+    if (maxSize < 0.01 * w * h) return res; // no skull ring in this frame
+    const keep = new Uint8Array(L.count + 1);
+    for (let i = 1; i <= L.count; i++) if (L.sizes[i] >= 0.25 * maxSize && L.sizes[i] >= 40) keep[i] = 1;
+    const skull = new Uint8Array(w * h);
+    for (let i = 0; i < skull.length; i++) skull[i] = keep[L.labels[i]] ? 1 : 0;
+
+    const filled = B.fillHoles(B.close(skull, w, h, closePx), w, h);
+    const hullPts = B.convexHull(B.boundaryCorners(skull, w, h));
+    const hullMask = fillPolygon(hullPts, w, h);
+    let fa = 0, ha = 0; for (let i = 0; i < filled.length; i++) { fa += filled[i]; ha += hullMask[i]; }
+    const region = fa >= 0.6 * ha ? filled : hullMask;
+
+    const skullD = B.dilate(skull, w, h, 1);
+    const inner = new Uint8Array(w * h);
+    for (let i = 0; i < inner.length; i++) inner[i] = region[i] && !skullD[i] ? 1 : 0;
+    // keep the largest interior component
+    const L2 = B.labelVolume(inner, w, h, 1);
+    if (!L2.count) return res;
+    let best = 1; for (let i = 2; i <= L2.count; i++) if (L2.sizes[i] > L2.sizes[best]) best = i;
+    let area = 0; for (let i = 0; i < inner.length; i++) { const v = L2.labels[i] === best ? 1 : 0; res.mask[i] = v; area += v; }
+    res.areaPx = area; res.skull = skull; res.ok = area > 0.02 * w * h;
+    if (res.ok) res.widthPx = B.minCaliperWidth(B.convexHull(B.boundaryCorners(res.mask, w, h)));
+    return res;
+  };
+
+  /** Intracranial masks for the whole stack. stack = {slices:[Uint8Array], w, h}. */
+  B.computeIntra = function (stack, p) {
+    const closePx = Math.max(2, Math.min(8, Math.round((p.closeMm || 3) / p.pxMm)));
+    return stack.slices.map((g) => B.intracranialMask(g, stack.w, stack.h, { boneThr: p.boneThr || 240, closePx }));
+  };
+
+  /**
+   * Estimate the width of the intracranial cavity (px) as a ruler: the 90th percentile over slices of the smallest
+   * caliper width of the intracranial region. Pixel size = assumedWidthMm / widthPx.
+   */
+  B.estimateHeadWidthPx = function (intra) {
+    const ws = intra.filter((s) => s.ok).map((s) => s.widthPx).sort((a, b) => a - b);
+    if (!ws.length) return 0;
+    return ws[Math.min(ws.length - 1, Math.floor(0.9 * ws.length))];
+  };
+
+  /* ----------------------------------------------------------- segmentation */
+
+  /** Brain-window → grey level helpers. */
+  B.huToGray = (hu, W, L) => Math.max(0, Math.min(255, ((hu - (L - W / 2)) / W) * 255));
+  B.grayToHu = (g, W, L) => (g / 255) * W + (L - W / 2);
+
+  function blurred(stack, sigma) {
+    stack._blur = stack._blur || {};
+    const key = sigma.toFixed(2);
+    if (!stack._blur[key]) stack._blur[key] = stack.slices.map((g) => B.blur(g, stack.w, stack.h, sigma));
+    return stack._blur[key];
+  }
+
+  /**
+   * Parameters (p):
+   *  pxMm, spacingMm (slice-to-slice), win:{W,L}, threshMode: 'auto'|'absolute'|'manual',
+   *  dHU (auto: HU above parenchyma peak, default 15), absHU (default 50), manualGray,
+   *  sigmaMm (denoise, 0.8), marginMm (inner-table margin, 2), openMm (1.5), minAreaMm2 (15),
+   *  compMode: 'largest' | 'all', minVolMl (all-mode, 0.5)
+   */
+  B.defaults = {
+    pxMm: 0.7, spacingMm: 5, win: { W: 80, L: 40 }, threshMode: 'auto', dHU: 15, absHU: 50, manualGray: 160,
+    sigmaMm: 0.8, marginMm: 2, openMm: 1.5, minAreaMm2: 15, compMode: 'largest', minVolMl: 0.5, boneThr: 240, closeMm: 3,
+  };
+
+  B.parenchymaPeak = function (stack, intra, p) {
+    const bl = blurred(stack, Math.max(0.5, p.sigmaMm / p.pxMm));
+    const hist = new Float64Array(256), mPx = Math.round(p.marginMm / p.pxMm);
+    stack.slices.forEach((_, i) => {
+      if (!intra[i].ok) return;
+      const m = B.erode(intra[i].mask, stack.w, stack.h, mPx);
+      const b = bl[i];
+      for (let j = 0; j < m.length; j++) if (m[j]) hist[Math.max(0, Math.min(255, Math.round(b[j])))]++;
+    });
+    const sm = new Float64Array(256);
+    for (let i = 0; i < 256; i++) { let s = 0, c = 0; for (let k = -4; k <= 4; k++) { const j = i + k; if (j >= 0 && j < 256) { s += hist[j]; c++; } } sm[i] = s / c; }
+    let best = 100, bv = -1;
+    for (let i = 50; i <= 190; i++) if (sm[i] > bv) { bv = sm[i]; best = i; }
+    return bv > 0 ? best : null;
+  };
+
+  B.thresholdGray = function (stack, intra, p) {
+    const { W, L } = p.win;
+    let thr, ref = null;
+    if (p.threshMode === 'manual') thr = p.manualGray;
+    else if (p.threshMode === 'absolute') thr = B.huToGray(p.absHU, W, L);
+    else {
+      ref = B.parenchymaPeak(stack, intra, p);
+      thr = ref == null ? B.huToGray(p.absHU, W, L) : ref + (p.dHU * 255) / W;
+    }
+    return { thr: Math.max(100, Math.min(235, thr)), ref };
+  };
+
+  function candidates(stack, intra, p, thr) {
+    const { w, h } = stack, sigma = Math.max(0.5, p.sigmaMm / p.pxMm), bl = blurred(stack, sigma);
+    const mPx = Math.round(p.marginMm / p.pxMm), oPx = p.openMm / p.pxMm, minPx = p.minAreaMm2 / (p.pxMm * p.pxMm);
+    return stack.slices.map((_, i) => {
+      const out = new Uint8Array(w * h);
+      if (!intra[i].ok) return out;
+      const inside = B.erode(intra[i].mask, w, h, mPx), b = bl[i];
+      for (let j = 0; j < out.length; j++) out[j] = inside[j] && b[j] >= thr ? 1 : 0;
+      let m = oPx >= 1 ? B.open(out, w, h, oPx) : out;
+      const L = B.labelVolume(m, w, h, 1);
+      if (L.count) {
+        const o2 = new Uint8Array(w * h);
+        for (let j = 0; j < o2.length; j++) o2[j] = L.labels[j] && L.sizes[L.labels[j]] >= minPx ? 1 : 0;
+        m = o2;
+      }
+      return m;
+    });
+  }
+
+  /** Run the whole segmentation. Returns the 3D candidate labelling; choose components with B.select(). */
+  B.segment = function (stack, intra, p) {
+    p = Object.assign({}, B.defaults, p, { win: Object.assign({}, B.defaults.win, p.win) });
+    const { w, h } = stack, d = stack.slices.length, wh = w * h;
+    const { thr, ref } = B.thresholdGray(stack, intra, p);
+    const cand = candidates(stack, intra, p, thr);
+    const vol = new Uint8Array(wh * d);
+    cand.forEach((m, i) => vol.set(m, i * wh));
+    const L = B.labelVolume(vol, w, h, d);
+    const voxMl = (p.pxMm * p.pxMm * p.spacingMm) / 1000;
+    const comps = [];
+    const zmin = new Int32Array(L.count + 1).fill(1e9), zmax = new Int32Array(L.count + 1).fill(-1);
+    for (let i = 0; i < L.labels.length; i++) { const l = L.labels[i]; if (l) { const z = (i / wh) | 0; if (z < zmin[l]) zmin[l] = z; if (z > zmax[l]) zmax[l] = z; } }
+    for (let l = 1; l <= L.count; l++) comps.push({ id: l, voxels: L.sizes[l], volMl: L.sizes[l] * voxMl, z0: zmin[l], z1: zmax[l] });
+    comps.sort((a, b) => b.voxels - a.voxels);
+    return { p, thr, ref, intra, cand, labels: L.labels, comps, w, h, d };
+  };
+
+  /** Default component selection according to p.compMode. Returns Set of label ids. */
+  B.autoSelect = function (seg) {
+    const sel = new Set();
+    if (!seg.comps.length) return sel;
+    if (seg.p.compMode === 'all') { seg.comps.forEach((c) => { if (c.volMl >= seg.p.minVolMl) sel.add(c.id); }); if (!sel.size) sel.add(seg.comps[0].id); }
+    else sel.add(seg.comps[0].id);
+    return sel;
+  };
+
+  B.selectionMasks = function (seg, sel) {
+    const { w, h, d, labels } = seg, wh = w * h, out = [];
+    for (let z = 0; z < d; z++) {
+      const m = new Uint8Array(wh);
+      for (let i = 0; i < wh; i++) if (sel.has(labels[z * wh + i])) m[i] = 1;
+      out.push(m);
+    }
+    return out;
+  };
+
+  /* ------------------------------------------------------------ measurement */
+
+  /**
+   * Volume from per-slice masks. Planimetric (sum of area × spacing) is the primary number;
+   * ABC/2 (Kothari, with the 75 % / 25 % rule for C) is reported for comparison.
+   */
+  B.measure = function (masks, w, h, pxMm, spacingMm) {
+    const areasPx = masks.map((m) => { let c = 0; for (let i = 0; i < m.length; i++) c += m[i]; return c; });
+    const areasMm2 = areasPx.map((a) => a * pxMm * pxMm);
+    const volMl = (areasMm2.reduce((s, a) => s + a, 0) * spacingMm) / 1000;
+    let iMax = 0; areasPx.forEach((a, i) => { if (a > areasPx[iMax]) iMax = i; });
+    const res = { volMl, areasPx, areasMm2, nSlices: areasPx.filter((a) => a > 0).length, abc: null };
+    if (areasPx[iMax] > 0) {
+      const hull = B.convexHull(B.boundaryCorners(masks[iMax], w, h));
+      let A = 0, ai = 0, aj = 0;
+      for (let i = 0; i < hull.length; i++) for (let j = i + 1; j < hull.length; j++) {
+        const dd = Math.hypot(hull[i][0] - hull[j][0], hull[i][1] - hull[j][1]);
+        if (dd > A) { A = dd; ai = i; aj = j; }
+      }
+      const ux = (hull[aj][0] - hull[ai][0]) / (A || 1), uy = (hull[aj][1] - hull[ai][1]) / (A || 1);
+      let lo = Infinity, hi = -Infinity;
+      for (const p of hull) { const t = -p[0] * uy + p[1] * ux; if (t < lo) lo = t; if (t > hi) hi = t; }
+      let Cn = 0;
+      areasPx.forEach((a) => { const r = a / areasPx[iMax]; Cn += r >= 0.75 ? 1 : r >= 0.25 ? 0.5 : 0; });
+      const Amm = A * pxMm, Bmm = (hi - lo) * pxMm, Cmm = Cn * spacingMm;
+      res.abc = { sliceIndex: iMax, Amm, Bmm, Cmm, volMl: (Amm * Bmm * Cmm) / 2 / 1000 };
+    }
+    return res;
+  };
+
+  /** Volume range when the threshold moves by ±dHU (keeps only voxels linked to the current selection). */
+  B.sensitivity = function (stack, seg, sel, deltaHU) {
+    deltaHU = deltaHU || 5;
+    const { p, w, h, d } = seg, wh = w * h, selMasks = B.selectionMasks(seg, sel);
+    const selVol = new Uint8Array(wh * d); selMasks.forEach((m, i) => selVol.set(m, i * wh));
+    const gDelta = (deltaHU * 255) / p.win.W, out = {};
+    for (const [name, thr] of [['lo', seg.thr - gDelta], ['hi', seg.thr + gDelta]]) {
+      const cand = candidates(stack, seg.intra, p, thr);
+      const vol = new Uint8Array(wh * d); cand.forEach((m, i) => vol.set(m, i * wh));
+      let final;
+      if (name === 'hi') { final = vol; for (let i = 0; i < final.length; i++) if (!selVol[i]) final[i] = 0; }
+      else {
+        const L = B.labelVolume(vol, w, h, d), keep = new Uint8Array(L.count + 1);
+        for (let i = 0; i < vol.length; i++) if (selVol[i] && L.labels[i]) keep[L.labels[i]] = 1;
+        final = new Uint8Array(vol.length); for (let i = 0; i < vol.length; i++) if (keep[L.labels[i]]) final[i] = 1;
+      }
+      let c = 0; for (let i = 0; i < final.length; i++) c += final[i];
+      out[name] = (c * p.pxMm * p.pxMm * p.spacingMm) / 1000;
+    }
+    return out;
+  };
+
+  /* ------------------------------------------------------ frame extraction */
+
+  B.downsample = function (gray, w, h, tw, th) {
+    const out = new Uint8Array(tw * th);
+    for (let ty = 0; ty < th; ty++) {
+      const y0 = Math.floor((ty * h) / th), y1 = Math.max(y0 + 1, Math.floor(((ty + 1) * h) / th));
+      for (let tx = 0; tx < tw; tx++) {
+        const x0 = Math.floor((tx * w) / tw), x1 = Math.max(x0 + 1, Math.floor(((tx + 1) * w) / tw));
+        let s = 0, c = 0;
+        for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { s += gray[y * w + x]; c++; }
+        out[ty * tw + tx] = s / c;
+      }
+    }
+    return out;
+  };
+
+  /** Variance of the Laplacian (higher = sharper). */
+  B.sharpness = function (gray, w, h) {
+    let s = 0, s2 = 0, n = 0;
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x, l = 4 * gray[i] - gray[i - 1] - gray[i + 1] - gray[i - w] - gray[i + w];
+      s += l; s2 += l * l; n++;
+    }
+    return n ? s2 / n - (s / n) * (s / n) : 0;
+  };
+
+  B.meanAbsDiff = function (a, b) { let s = 0; for (let i = 0; i < a.length; i++) s += Math.abs(a[i] - b[i]); return s / a.length; };
+
+  /** A frame signature used for grouping: 48×48 box-downsample + sharpness on a 128-px version. */
+  B.frameSignature = function (gray, w, h) {
+    const m = Math.max(w, h), k = Math.min(1, 128 / m);
+    const sw = Math.max(8, Math.round(w * k)), sh = Math.max(8, Math.round(h * k));
+    return { sig: B.downsample(gray, w, h, 48, 48), sharp: B.sharpness(B.downsample(gray, w, h, sw, sh), sw, sh) };
+  };
+
+  /**
+   * Choose distinct slices from a time-ordered list of samples [{sig, sharp}].
+   * A new group starts whenever a sample differs from the previous sample by more than `thr` (mean abs grey diff on
+   * the 48×48 signature; 0.4 suits screen recordings (pauses differ by <0.2, adjacent slices by >0.9); use 1.5–4 for a phone filming a monitor). The sharpest sample represents each group. Short (≤2 sample), clearly blurred groups (motion blur
+   * during fast scrolling) are dropped. Returns indices into `samples`.
+   */
+  /**
+   * Pick the duplicate threshold from the data: frame-to-frame differences are bimodal when the video has pauses
+   * (duplicates: tiny codec/sensor noise; new slice: much larger). 2-means in log space; accepted only if the two
+   * cluster centres are ≥ 4× apart, the largest diff of the low cluster and the smallest of the high one are ≥ 2.5× apart
+   * (a real gap), and both clusters hold ≥ 10 % of the diffs — otherwise (e.g. continuous scrolling)
+   * fall back to 0.4, which suits clean screen recordings.
+   */
+  B.autoDupThreshold = function (samples) {
+    const d = []; for (let i = 1; i < samples.length; i++) d.push(Math.log(Math.max(0.02, B.meanAbsDiff(samples[i].sig, samples[i - 1].sig))));
+    if (d.length < 10) return 0.4;
+    let lo = Math.min(...d), hi = Math.max(...d), a = lo, b = hi;
+    for (let it = 0; it < 30; it++) {
+      const mid = (a + b) / 2; let sa = 0, na = 0, sb = 0, nb = 0;
+      for (const v of d) { if (v < mid) { sa += v; na++; } else { sb += v; nb++; } }
+      if (!na || !nb) return 0.4; a = sa / na; b = sb / nb;
+    }
+    const mid = (a + b) / 2, loV = d.filter((v) => v < mid), hiV = d.filter((v) => v >= mid);
+    const lowMax = Math.max(...loV), upMin = Math.min(...hiV);
+    // accept only a genuine empty gap in the data (≥ 2.5×) between the two clusters
+    if (Math.exp(b - a) < 4 || loV.length < 0.1 * d.length || hiV.length < 0.1 * d.length || Math.exp(upMin - lowMax) < 2.5) return 0.4;
+    return Math.max(0.25, Math.min(6, Math.exp((lowMax + upMin) / 2)));
+  };
+
+  B.selectDistinct = function (samples, opts) {
+    opts = opts || {};
+    const thr = opts.thr === 'auto' ? B.autoDupThreshold(samples) : opts.thr == null ? 0.4 : opts.thr, minSharp = opts.minSharpRatio == null ? 0.5 : opts.minSharpRatio, maxFrames = opts.maxFrames || 120;
+    const groups = []; let cur = null;
+    samples.forEach((s, i) => {
+      const d = i ? B.meanAbsDiff(s.sig, samples[i - 1].sig) : Infinity;
+      if (d > thr) { cur = { best: i, size: 1 }; groups.push(cur); }
+      else { cur.size++; if (s.sharp > samples[cur.best].sharp) cur.best = i; }
+    });
+    const sharps = groups.map((g) => samples[g.best].sharp).sort((a, b) => a - b);
+    const med = sharps.length ? sharps[Math.min(sharps.length - 1, Math.floor(0.75 * sharps.length))] : 0; // 75th pct: blurred transition groups can outnumber sharp ones
+    let kept = groups.filter((g) => !(g.size <= 2 && samples[g.best].sharp < minSharp * med)).map((g) => g.best);
+    if (kept.length > maxFrames) { const step = kept.length / maxFrames; kept = Array.from({ length: maxFrames }, (_, i) => kept[Math.floor(i * step)]); }
+    kept.thr = thr;
+    return kept;
+  };
+
+  /** Evenly spaced timestamps for the "default" mode. */
+  B.uniformTimes = function (duration, n) {
+    const t0 = duration * 0.02, t1 = duration * 0.98;
+    return Array.from({ length: n }, (_, i) => (n === 1 ? duration / 2 : t0 + ((t1 - t0) * i) / (n - 1)));
+  };
+
+  /**
+   * Find the CT image inside a screen recording: the bounding box of the largest bright (bone) component,
+   * padded and squared. gray is w*h; returns normalised {x0,y0,x1,y1}.
+   */
+  B.autoCropBox = function (gray, w, h) {
+    const g = B.blur(gray, w, h, 1);
+    const sorted = Float32Array.from(g).sort(); let thr = 235;
+    const cnt = (t) => { let c = 0; for (let i = 0; i < g.length; i++) if (g[i] >= t) c++; return c; };
+    if (cnt(thr) < 0.002 * g.length) thr = Math.max(120, sorted[Math.floor(0.992 * sorted.length)]);
+    const m = new Uint8Array(g.length); for (let i = 0; i < g.length; i++) m[i] = g[i] >= thr ? 1 : 0;
+    const L = B.labelVolume(m, w, h, 1);
+    const full = { x0: 0, y0: 0, x1: 1, y1: 1, found: false };
+    if (!L.count) return full;
+    let best = 1; for (let i = 2; i <= L.count; i++) if (L.sizes[i] > L.sizes[best]) best = i;
+    let x0 = w, y0 = h, x1 = 0, y1 = 0;
+    for (let i = 0; i < g.length; i++) if (L.labels[i] === best) { const x = i % w, y = (i / w) | 0; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+    if (bw * bh < 0.04 * w * h) return full;
+    const side = Math.max(bw, bh) * 1.16, cx = (x0 + x1 + 1) / 2, cy = (y0 + y1 + 1) / 2;
+    let a0 = cx - side / 2, b0 = cy - side / 2, a1 = cx + side / 2, b1 = cy + side / 2;
+    if (a0 < 0) { a1 -= a0; a0 = 0; } if (b0 < 0) { b1 -= b0; b0 = 0; }
+    if (a1 > w) { a0 -= a1 - w; a1 = w; } if (b1 > h) { b0 -= b1 - h; b1 = h; }
+    return { x0: Math.max(0, a0) / w, y0: Math.max(0, b0) / h, x1: Math.min(w, a1) / w, y1: Math.min(h, b1) / h, found: true };
+  };
+
+  /* -------------------------------------------------- overlay-text parsing */
+
+  const num = (s) => parseFloat(String(s).replace(',', '.'));
+  const SIGN = { S: 1, R: 1, A: 1, H: 1, I: -1, L: -1, P: -1, F: -1 };
+
+  /**
+   * Parse the burned-in text of a CT viewer (from OCR). Returns whatever could be found:
+   * { thicknessMm, locMm, win:{W,L}, imageNo, imageTotal, fovMm }.
+   */
+  B.parseOverlayText = function (text) {
+    const t = String(text || '').replace(/[|]/g, ' ');
+    const out = {};
+    let m;
+    if ((m = t.match(/\b(?:slice\s*)?(?:thickness|thk)\b\s*[:=]?\s*(\d+(?:[.,]\d+)?)/i))) out.thicknessMm = num(m[1]);
+    else if ((m = t.match(/\bST\s*[:=]\s*(\d+(?:[.,]\d+)?)/))) out.thicknessMm = num(m[1]);
+    else if ((m = t.match(/\bSL\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*(?:mm)?(?!\d)/))) out.thicknessMm = num(m[1]);
+    if ((m = t.match(/\b(?:loc|location|pos)\b\.?\s*[:=]?\s*([SIRLAPHF])?\s*(-?\d+(?:[.,]\d+)?)/i))) {
+      let v = num(m[2]); const sg = m[1] ? SIGN[m[1].toUpperCase()] : 1; out.locMm = v * (v < 0 ? 1 : sg);
+    }
+    if ((m = t.match(/\bW{1,2}\s*[:=]?\s*(\d{2,4})\s*[,;/ ]*\s*(?:W?L|C)\s*[:=]?\s*(-?\d{1,4})/i))) out.win = { W: num(m[1]), L: num(m[2]) };
+    else if ((m = t.match(/\bC\s*[:=]?\s*(-?\d{1,4})\s*[,;/ ]*\s*W\s*[:=]?\s*(\d{2,4})/i))) out.win = { W: num(m[2]), L: num(m[1]) };
+    if ((m = t.match(/\b(?:im|image|img)\s*[:=#]?\s*(\d+)\s*(?:\/|of)\s*(\d+)/i))) { out.imageNo = +m[1]; out.imageTotal = +m[2]; }
+    if ((m = t.match(/\bfov\s*[:=]?\s*(\d+(?:[.,]\d+)?)/i))) out.fovMm = num(m[1]);
+    return out;
+  };
+
+  /** Combine per-frame OCR results (ordered like the kept frames, with their frame indices). */
+  B.combineOverlay = function (items) {
+    const med = (a) => { a = a.filter((x) => isFinite(x)).sort((x, y) => x - y); return a.length ? a[a.length >> 1] : null; };
+    const res = { thicknessMm: med(items.map((o) => o.info.thicknessMm)), win: null, spacingMm: null, frames: items.length };
+    const wins = items.map((o) => o.info.win).filter(Boolean);
+    if (wins.length) res.win = { W: med(wins.map((x) => x.W)), L: med(wins.map((x) => x.L)) };
+    // Slice locations vs frame index: median of all pairwise slopes, then re-median after dropping slopes far from it.
+    // This tolerates an OCR digit error in one frame and a few dropped frames (effective spacing per kept frame).
+    const withLoc = items.filter((o) => o.info.locMm != null).sort((a, b) => a.index - b.index), slopes = [];
+    for (let i = 0; i < withLoc.length; i++) for (let j = i + 1; j < withLoc.length; j++) {
+      const di = withLoc[j].index - withLoc[i].index; if (di > 0) slopes.push(Math.abs(withLoc[j].info.locMm - withLoc[i].info.locMm) / di);
+    }
+    if (slopes.length) { const m1 = med(slopes); res.spacingMm = med(slopes.filter((x) => x >= 0.6 * m1 && x <= 1.6 * m1)); }
+    if (res.spacingMm != null && !(res.spacingMm > 0.05)) res.spacingMm = null;
+    return res;
+  };
+
+  return B;
+});

@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f3d4c">
+<meta name="description" content="BEHaVE — Brain Easy Haemorrhage Volume Estimator. Offline, in-browser estimate of intracerebral haemorrhage volume from a video or images of CT slices.">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="src/style.css">
+<title>BEHaVE — Brain Easy Haemorrhage Volume Estimator</title>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo">B<span>E</span>HaVE</span><span class="tag">Brain Easy Haemorrhage Volume Estimator</span></div>
+  <div class="badge" title="Everything runs on this device. No image is uploaded.">offline · private</div>
+</header>
+
+<div class="banner" role="note">
+  <strong>Research prototype — not a medical device.</strong> Not clinically validated. Volumes are estimated from <em>displayed grey levels</em>
+  of a screen video, not from DICOM Hounsfield units. Never use the number alone for treatment decisions; check the outline on every slice.
+</div>
+
+<main>
+<!-- 1 INPUT -->
+<section class="step" id="s1">
+  <h2><span class="n">1</span> Get the CT slices</h2>
+  <p class="hint">Film the radiology monitor while you scroll through the axial brain-window slices (skull base → vertex, steady speed), or load a screen recording / images.</p>
+  <div class="row">
+    <label class="btn primary">📹 Record video<input id="inRecord" type="file" accept="video/*" capture="environment" hidden></label>
+    <label class="btn">🎞 Choose video<input id="inVideo" type="file" accept="video/*" hidden></label>
+    <label class="btn">🖼 Choose images<input id="inImages" type="file" accept="image/*" multiple hidden></label>
+    <button class="btn" id="btnLive">📷 Live camera</button>
+  </div>
+  <div id="srcInfo" class="hint"></div>
+  <div class="vwrap" id="videoWrap" hidden>
+    <video id="video" playsinline muted controls></video>
+    <div class="row" id="liveRow" hidden>
+      <button class="btn primary" id="btnLiveShot">Capture this slice</button>
+      <button class="btn" id="btnLiveStop">Stop camera</button>
+    </div>
+  </div>
+  <div class="row"><button class="btn big accent" id="btnDefault" disabled>⚡ Run default (assume everything &amp; go)</button></div>
+</section>
+
+<!-- 2 SLICES -->
+<section class="step locked" id="s2">
+  <h2><span class="n">2</span> Extract the slices</h2>
+  <div class="cropbox">
+    <canvas id="cropCanvas"></canvas>
+    <div class="cropctl">
+      <div class="row"><button class="btn" id="btnAutoCrop">Auto-find CT image</button><button class="btn" id="btnFullCrop">Full frame</button><button class="btn" id="btnGrab" title="Use the frame currently shown in the player">Use current video frame</button></div>
+      <label>Left <input type="range" id="cropL" min="0" max="90" value="0"></label>
+      <label>Right <input type="range" id="cropR" min="10" max="100" value="100"></label>
+      <label>Top <input type="range" id="cropT" min="0" max="90" value="0"></label>
+      <label>Bottom <input type="range" id="cropB" min="10" max="100" value="100"></label>
+    </div>
+  </div>
+  <fieldset>
+    <legend>How to pick slices</legend>
+    <label class="opt"><input type="radio" name="slmode" value="auto" checked> <b>Auto</b> — detect distinct slices in the video (pauses are de-duplicated)</label>
+    <div class="sub" id="optAuto">
+      <label>Sample rate <input type="range" id="fps" min="2" max="15" value="6"> <output id="fpsO">6</output> /s</label>
+      <label><input type="checkbox" id="dupAuto" checked> choose duplicate sensitivity automatically</label>
+      <label>Duplicate sensitivity <input type="range" id="dupThr" min="0.1" max="5" step="0.1" value="0.4"> <output id="dupO">0.4</output>
+        <span class="hint">0.4 = screen recording · 1.5–4 = phone filming a monitor</span></label>
+    </div>
+    <label class="opt"><input type="radio" name="slmode" value="manual"> <b>Manual</b> — scrub the video and capture the slices yourself</label>
+    <div class="sub" id="optManual" hidden>
+      <div class="row"><button class="btn primary" id="btnCapture">Capture current frame as slice</button><button class="btn" id="btnClearFrames">Clear all</button></div>
+    </div>
+    <label class="opt"><input type="radio" name="slmode" value="default"> <b>Default</b> — evenly spaced frames across the video</label>
+    <div class="sub" id="optDefault" hidden>
+      <label>Number of slices <input type="number" id="nDefault" min="4" max="120" value="24"></label>
+    </div>
+  </fieldset>
+  <div class="row"><button class="btn primary" id="btnExtract">Extract slices</button><span id="exProg" class="hint"></span></div>
+  <progress id="exBar" max="100" value="0" hidden></progress>
+  <div id="strip" class="strip"></div>
+  <div id="stripInfo" class="hint"></div>
+</section>
+
+<!-- 3 GEOMETRY -->
+<section class="step locked" id="s3">
+  <h2><span class="n">3</span> Slice spacing &amp; pixel size</h2>
+  <p class="hint">A video has no DICOM header. Choose where the geometry comes from. Volume scales linearly with spacing and with the <em>square</em> of the pixel size.</p>
+  <fieldset>
+    <label class="opt"><input type="radio" name="gmode" value="extract" checked> <b>Extract</b> — read overlay text (thickness, slice location, window) with offline OCR; pixel size from skull width</label>
+    <label class="opt"><input type="radio" name="gmode" value="manual"> <b>Manual</b> — I know the numbers</label>
+    <label class="opt"><input type="radio" name="gmode" value="assume"> <b>Assume</b> — 5 mm slices, brain window W80/L40, intracranial width 130 mm</label>
+  </fieldset>
+  <div class="grid">
+    <label>Slice thickness / spacing of the original series (mm) <input type="number" id="gSpacing" value="5" step="0.5" min="0.5" max="20"></label>
+    <label>Slices in the full original series (optional) <input type="number" id="gSeries" min="2" max="500" placeholder="e.g. 36"></label>
+    <label>Window width W <input type="number" id="gW" value="80" min="20" max="400"></label>
+    <label>Window level L <input type="number" id="gL" value="40" min="-100" max="200"></label>
+    <label>Assumed intracranial width (mm) <input type="number" id="gHead" value="130" min="100" max="170"></label>
+    <label id="lblCropW" hidden>Width of the cropped image (mm) <input type="number" id="gCropW" step="1" min="30" max="600" placeholder="e.g. 220"></label>
+  </div>
+  <div class="row"><button class="btn" id="btnOcr">Read overlay text (OCR)</button><button class="btn" id="btnRuler">Measure a known length on the image…</button><span id="geoInfo" class="hint"></span></div>
+  <p class="hint">If fewer frames were kept than the series holds (fast scroll, default sampling), enter the series' real slice count: effective spacing = spacing × slices in series ÷ frames kept.</p>
+</section>
+
+<!-- 4 SEGMENT -->
+<section class="step locked" id="s4">
+  <h2><span class="n">4</span> Segment &amp; review</h2>
+  <div class="row"><button class="btn primary" id="btnSegment">Run automatic segmentation</button>
+    <details class="adv"><summary>Settings</summary>
+      <fieldset>
+        <legend>Threshold</legend>
+        <label class="opt"><input type="radio" name="tmode" value="auto" checked> Relative to brain: parenchyma + <input type="number" id="dHU" value="15" min="5" max="40" style="width:4em"> HU</label>
+        <label class="opt"><input type="radio" name="tmode" value="absolute"> Absolute: <input type="number" id="absHU" value="50" min="30" max="80" style="width:4em"> HU on the assumed window</label>
+        <label class="opt"><input type="radio" name="tmode" value="manual"> Manual grey level <input type="range" id="manG" min="100" max="235" value="160"> <output id="manGO">160</output></label>
+      </fieldset>
+      <div class="grid">
+        <label>Skull margin (mm) <input type="number" id="pMargin" value="2" step="0.5" min="0" max="6"></label>
+        <label>Smallest 2D blob (mm²) <input type="number" id="pMinArea" value="15" min="0" max="200"></label>
+        <label>Components <select id="pComp"><option value="largest">largest only</option><option value="all">all ≥ 0.5 mL</option></select></label>
+      </div>
+    </details>
+  </div>
+  <div id="segInfo" class="hint"></div>
+  <div class="viewer">
+    <canvas id="view"></canvas>
+    <div class="vctl">
+      <button class="btn" id="prev">◀</button>
+      <input type="range" id="slider" min="0" max="0" value="0">
+      <button class="btn" id="next">▶</button>
+    </div>
+    <div id="sliceInfo" class="hint"></div>
+    <div class="row toggles">
+      <label><input type="checkbox" id="tIntra"> skull boundary</label>
+      <label><input type="checkbox" id="tCand" checked> other candidates</label>
+      <label>overlay <input type="range" id="opac" min="0" max="100" value="55"></label>
+    </div>
+    <div id="bars" class="bars" title="Hematoma area per slice (tap to jump)"></div>
+    <p class="hint">Tap a <span class="red">red</span> region to exclude it, or a <span class="yellow">yellow</span> candidate to include it (e.g. choroid plexus, venous sinus, a second bleed).</p>
+  </div>
+</section>
+
+<!-- 5 RESULT -->
+<section class="step locked" id="s5">
+  <h2><span class="n">5</span> Result</h2>
+  <div id="result"></div>
+  <div class="row">
+    <button class="btn" id="btnCopy">Copy summary</button>
+    <button class="btn" id="btnCsv">Download CSV</button>
+    <button class="btn" id="btnPng">Save this slice (PNG)</button>
+  </div>
+</section>
+</main>
+
+<footer>
+  <p>BEHaVE v<span id="ver"></span> · MIT licence · <a href="https://github.com/" id="ghLink">source on GitHub</a> · runs fully offline after first load.</p>
+</footer>
+
+<canvas id="work" hidden></canvas>
+<script src="src/core.js"></script>
+<script src="src/app.js"></script>
+</body>
+</html>

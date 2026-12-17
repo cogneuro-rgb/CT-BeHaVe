@@ -1,0 +1,104 @@
+# BEHaVE — Brain Easy Haemorrhage Volume Estimator
+
+**Offline phone + web app that estimates intracerebral haemorrhage (ICH) volume from a video or images of axial CT slices.**
+Film the radiology monitor while scrolling through the brain-window slices (or load a screen recording / image files) → BEHaVE
+picks the slices, finds the skull, outlines the haematoma automatically, and reports a volume. Everything runs in the browser on
+your own device — no server, no upload, works offline once loaded (installable as a PWA).
+
+> ### ⚠️ Research prototype — not a medical device
+> Not clinically validated. Volumes come from *displayed grey levels* of a video, not from DICOM Hounsfield units.
+> Always inspect the outline on every slice. Never use the number alone for treatment decisions.
+> See [Limitations](#limitations-read-before-trusting-a-number).
+
+## Using it
+
+| Step | What you do | Options |
+|---|---|---|
+| **1 Input** | 📹 *Record video* (phone camera), *Choose video*, *Choose images*, or *Live camera* | One-tap **⚡ Run default** = assume everything and go |
+| **2 Slices** | CT image is auto-located (adjust crop sliders if needed) | **Auto** — detect distinct slices, de-duplicating pauses (sensitivity picked automatically, or manual) · **Manual** — scrub / live camera and tap *Capture* on each slice · **Default** — N evenly spaced frames |
+| **3 Geometry** | Slice spacing, window, pixel size | **Extract** — offline OCR reads `Thickness`, `Loc`, `W/L` burned into the viewer; pixel size from skull width · **Manual** — type numbers or use the *ruler* (tap two points, enter mm) · **Assume** — 5 mm, W80/L40, intracranial width 130 mm |
+| **4 Segment & review** | Auto segmentation; scroll slices; **tap a red region to exclude it, a yellow candidate to include it** | Threshold: relative to brain (+15 HU) / absolute (50 HU) / manual grey; skull margin; largest component or all ≥ 0.5 mL |
+| **5 Result** | Planimetric volume (Σ area × spacing), ABC/2 for comparison, ±5 HU threshold sensitivity, per-slice CSV, warnings | Copy summary · CSV · PNG of the current slice |
+
+Tips: steady scroll, one slice per ~0.3 s or slower, brain window (W80/L40-ish), avoid glare, keep the whole skull in view.
+
+## How it works
+
+1. **Slice extraction** (`src/app.js`): frames are sampled from the video; a 48×48 signature separates *pauses* (differences ≈ codec noise)
+   from *new slices*; the sharpest frame of each group is kept and short blurry transition groups are dropped. A 2-means split on the
+   observed differences chooses the sensitivity when the video has pauses; otherwise a clean-screen default (0.4) is used.
+2. **Skull & intracranial space** (`B.intracranialMask`): near-saturated bone → largest component(s) → closing + hole fill (convex-hull fallback)
+   → intracranial region minus skull, eroded by a margin to avoid inner-table partial-volume artefacts.
+3. **Scale**: with no DICOM header, pixel size = *assumed intracranial width* (default 130 mm) ÷ measured width of the intracranial region
+   (smallest caliper width; 90th percentile over slices). A manual ruler or crop width overrides it.
+4. **Segmentation**: Gaussian denoise → threshold inside the intracranial mask (default: parenchyma histogram peak + 15 HU on the assumed window,
+   ≈ 45–55 HU) → morphological opening (removes falx, vessels, thin lines) → small-blob removal → **3-D connected components** across slices.
+   Largest component is selected by default; tap to edit.
+5. **Measurement**: volume = Σ(area × slice spacing); ABC/2 uses the longest Feret diameter, its perpendicular extent and Kothari's
+   75 %/25 % slice rule. The threshold is also moved ±5 HU to give a sensitivity range.
+6. **OCR** (optional): bundled Tesseract.js reads overlay text; spacing is a robust slope of slice location vs frame index
+   (tolerates a misread digit and a few dropped frames).
+
+## Verification so far — synthetic data only
+
+`tests/` contains a brain-window **phantom** (skull, scalp, grey/white matter, ventricles, falx, a calcification, noise, oedema halo,
+and an ellipsoidal clot of known size) and an end-to-end browser test that renders it as a CT-viewer screen recording and drives the real app in headless Chrome.
+
+| Scenario (phantom, true volume 15.9 mL for the 30 sampled slices) | Result |
+|---|---|
+| Core on slices, known geometry | 15.8 mL |
+| **Run default** on a screen recording (everything assumed; 30 slices auto-detected) | 15.7 mL |
+| Auto slices + **OCR-extracted** spacing/window | 15.7 mL |
+| Image stack, assumed geometry | 15.6 mL |
+| Phone-style footage (keystone, blur, noise, dim whites, lifted blacks) | 16.4 mL (+3 %) |
+| Small noisy clot (2.4 mL, noise σ = 14) | 2.44 mL |
+
+These show the pipeline works as designed. **They are not clinical accuracy figures.** Real validation needs real CT with expert
+segmentations (e.g. a public ICH segmentation dataset such as PhysioNet's CT-ICH) played back the way you will actually use the app.
+
+```
+npm test                      # 22 unit tests (Node, no dependencies)
+python3 tests/make_video.py /tmp/e2e [--camera]
+CHROME_PATH=/usr/bin/google-chrome python3 tests/e2e.py /tmp/e2e   # needs: pip install playwright pillow numpy opencv-python-headless, ffmpeg
+```
+
+## Limitations (read before trusting a number)
+
+- **No Hounsfield units.** A screen shows a window of the data; if the window/brightness is non-standard the threshold is off. Use the *manual grey* threshold and check the outline.
+- **Scale is assumed** unless you use the ruler or know the crop width. Adult intracranial width varies by roughly ±5–8 %, and volume scales with its square → ≈ ±10–16 %. Spacing is linear.
+- **Skipped / merged slices** change spacing. Check the slice count against the study (Auto may merge near-identical adjacent slices; use *slices in the original series* to correct, or Manual).
+- **Not handled:** intraventricular blood (connected → included unless you tap it out), skull-adjacent extra-axial blood (cut by the margin), calcified/venous dense structures touching the clot, perspective distortion of a tilted phone (keep the camera square to the screen), non-axial planes, contrast studies, haematoma beyond the captured slices.
+- The segmentation is classical image processing, not a trained model. A learned model (e.g. ONNX in the browser) is the obvious upgrade once validation data exists.
+
+## Deploy on GitHub (free, HTTPS — required for camera + install-to-home-screen)
+
+```bash
+cd behave
+git init -b main && git add . && git commit -m "BEHaVE v0.1.0"
+gh repo create behave --public --source=. --push      # or create the repo on github.com and `git remote add` + `git push`
+```
+Then **Settings → Pages → Source: GitHub Actions**. The `Deploy to GitHub Pages` workflow runs the tests and publishes
+`https://<you>.github.io/behave/`. Open it on your phone → browser menu → **Add to Home Screen / Install**. After the first load it works offline.
+(`CI` runs the unit and browser tests on every push.) Edit the copyright line in `LICENSE` before publishing.
+
+Local: `npm run serve` → <http://localhost:8080> (camera needs HTTPS or localhost).
+Offline OCR files are in `vendor/tesseract` (≈15 MB; Apache-2.0 Tesseract.js + English model). Re-create them with `npm run vendor-ocr`; without them the app works, minus *Read overlay text*.
+
+## Layout
+
+```
+index.html  sw.js  manifest.webmanifest  icons/        PWA shell
+src/core.js        algorithms (browser + Node, no dependencies)
+src/app.js         UI, video/camera/image handling, OCR glue
+src/style.css
+vendor/tesseract/  offline OCR engine + model
+tests/             phantom, unit tests, video generator, browser end-to-end test
+examples/          two synthetic demo clips (no patient data)
+scripts/           build-site.sh (→ _site), vendor-ocr.sh
+.github/workflows/ ci.yml, pages.yml
+```
+
+## Privacy
+
+Frames never leave the device: no network calls except fetching the app's own files. Do not film identifiable patient data
+unless your institution's policy allows it; the app does not store videos, but your phone's camera app does.

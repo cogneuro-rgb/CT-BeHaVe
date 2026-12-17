@@ -1,0 +1,93 @@
+"""End-to-end test in real headless Chrome: loads the app, feeds it a synthetic CT screen recording, checks results.
+usage: python3 tests/e2e.py VIDEO_DIR [--shots OUTDIR]   (CHROME_PATH=/usr/bin/google-chrome to use a system Chrome)"""
+import json, sys, time, threading, http.server, socketserver, functools, os
+from playwright.sync_api import sync_playwright
+vd = sys.argv[1]; shots = sys.argv[sys.argv.index('--shots') + 1] if '--shots' in sys.argv else None
+root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+truth = json.load(open(os.path.join(vd, 'truth.json')))
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *a, **k): pass
+H = functools.partial(Quiet, directory=root)
+socketserver.TCPServer.allow_reuse_address = True
+srv = socketserver.ThreadingTCPServer(('127.0.0.1', 8765), H); threading.Thread(target=srv.serve_forever, daemon=True).start()
+fails = []
+def check(name, ok, info=''):
+    print(('  ok  ' if ok else 'FAIL  ') + name + (('  — ' + str(info)) if info != '' else '')); 
+    if not ok: fails.append(name)
+def vol(page): return float(page.inner_text('#result .big').split()[0])
+with sync_playwright() as p:
+    b = p.chromium.launch(executable_path=os.environ.get('CHROME_PATH') or None, headless=True, args=['--no-sandbox', '--autoplay-policy=no-user-gesture-required'])
+    ctx = b.new_context(viewport={'width': 412, 'height': 915}, device_scale_factor=2)   # phone-sized
+    page = ctx.new_page(); errs = []
+    page.on('pageerror', lambda e: errs.append(str(e))); page.on('console', lambda m: m.type == 'error' and 'Estimating resolution' not in m.text and errs.append(m.text))
+    page.goto('http://127.0.0.1:8765/index.html'); page.wait_for_load_state('networkidle')
+    check('page loads, BEHaVE core present', page.evaluate('typeof window.BEHaVE.segment') == 'function')
+
+    # ---- Scenario A: one tap "Run default" on an MP4 (H.264) or WebM, everything assumed
+    vid = os.path.join(vd, 'scroll.webm')
+    page.set_input_files('#inVideo', vid)
+    page.wait_for_function("!document.getElementById('btnDefault').disabled", timeout=20000)
+    check('video accepted', 'scroll.webm' in page.inner_text('#srcInfo'), page.inner_text('#srcInfo'))
+    crop = page.evaluate('window.__BEHAVE__.crop')
+    check('auto-crop found the CT image', 0.2 < crop['x0'] < 0.4 and 0.65 < crop['x1'] < 0.85 and crop['y1'] - crop['y0'] < 1.0, crop)
+    t0 = time.time(); page.click('#btnDefault'); page.wait_for_selector('#result .big', timeout=120000)
+    vA = vol(page); nA = page.evaluate('window.__BEHAVE__.frames.length')
+    print(f'      default run: {vA:.2f} mL from {nA} frames in {time.time()-t0:.1f}s (truth {truth["truthSliceMl"]:.2f} mL, 30 slices in video)')
+    check('default run finds the 30 slices', nA == 30, nA)
+    check('default run (all assumed) within 12 % of truth', abs(vA - truth['truthSliceMl']) / truth['truthSliceMl'] < 0.12, f'{vA:.2f}')
+    # evenly-spaced mode needs the series length to correct spacing
+    page.click('input[name=slmode][value=default]'); page.click('#btnExtract'); page.wait_for_function("document.querySelectorAll('#strip .th').length==24 && !document.getElementById('btnExtract').disabled", timeout=60000)
+    page.click('input[name=gmode][value=manual]'); page.fill('#gSeries', '30'); page.fill('#gHead', '130'); page.click('#btnSegment'); page.wait_for_timeout(300)
+    page.wait_for_function("document.getElementById('segInfo').textContent.startsWith('Skull found')", timeout=60000)
+    vA2 = vol(page); print(f'      evenly spaced 24 frames + series length 30 → {vA2:.2f} mL')
+    check('evenly spaced + series length: within 15 % of truth', abs(vA2 - truth['truthSliceMl']) / truth['truthSliceMl'] < 0.15, f'{vA2:.2f}')
+    page.click('input[name=slmode][value=auto]')
+    if shots: os.makedirs(shots, exist_ok=True); page.screenshot(path=os.path.join(shots, 'A_result_phone.png'), full_page=True)
+
+    # ---- Scenario B: auto slice detection + OCR extraction of slice data
+    page.click('input[name=slmode][value=auto]'); page.click('input[name=gmode][value=extract]')
+    page.click('#btnExtract'); page.wait_for_function("document.querySelectorAll('#strip .th').length>0 && !document.getElementById('btnExtract').disabled", timeout=120000)
+    nB = page.evaluate('window.__BEHAVE__.frames.length'); st = page.evaluate('window.__BEHAVE__.autoStats')
+    check('auto mode finds the 30 distinct slices', 29 <= nB <= 31, f'{nB} kept of {st["sampled"]} sampled')
+    page.click('#btnOcr'); page.wait_for_function("!document.getElementById('btnOcr').disabled && /OCR/.test(document.getElementById('geoInfo').textContent)", timeout=120000)
+    info = page.inner_text('#geoInfo'); print('      ' + info)
+    check('OCR read slice spacing 5 mm from Loc text', 4.7 < float(page.input_value('#gSpacing')) < 5.4, info)
+    check('OCR read window W80/L40', page.input_value('#gW') == '80' and page.input_value('#gL') == '40')
+    page.click('#btnSegment'); page.wait_for_function("document.getElementById('segInfo').textContent.startsWith('Skull found')", timeout=60000); page.wait_for_timeout(1500)
+    vB = vol(page); abc = page.inner_text('#result .cards .card:nth-child(1) span')
+    print(f'      auto+OCR: {vB:.2f} mL, ABC/2 {abc}, sensitivity: ' + page.inner_text('#result .cards .card:nth-child(2) span'))
+    check('auto + OCR volume within 12 % of truth', abs(vB - truth['truthSliceMl']) / truth['truthSliceMl'] < 0.12, f'{vB:.2f} vs {truth["truthSliceMl"]:.2f}')
+    # tap-to-exclude: click the red region on the current slice → volume must drop to 0
+    page.locator('#view').scroll_into_view_if_needed(); box = page.locator('#view').bounding_box(); z = page.evaluate('window.__BEHAVE__.z'); seg = page.evaluate('(()=>{const S=window.__BEHAVE__;const w=S.seg.w,h=S.seg.h,wh=w*h;for(let i=0;i<wh;i++){if(S.sel.has(S.seg.labels[S.z*wh+i]))return [i%w,(i/w)|0,w,h];}})()')
+    if shots: page.screenshot(path=os.path.join(shots, 'B_viewer_phone.png'), full_page=True)
+    pos = {'x': (seg[0] + .5) / seg[2] * box['width'], 'y': (seg[1] + .5) / seg[3] * box['height']}
+    page.locator('#view').click(position=pos); page.wait_for_timeout(300)
+    check('tap on red region excludes it (0 mL)', page.inner_text('#result .big').startswith('0'))
+    page.locator('#view').click(position=pos); page.wait_for_timeout(300)
+    check('tap again restores it', abs(vol(page) - vB) < 0.01)
+    check('CSV export has one row per slice', page.evaluate('(()=>{const S=window.__BEHAVE__;return S.meas.areasPx.length===S.frames.length})()'))
+
+    # ---- Scenario C: manual mode on the MP4 (also tests H.264 support) + images input
+    page.set_input_files('#inVideo', os.path.join(vd, 'scroll.mp4')); page.wait_for_timeout(1500)
+    ok_mp4 = 'scroll.mp4' in page.inner_text('#srcInfo')
+    print('      mp4/H.264 decodes in this Chrome: ' + str(ok_mp4))
+    imgs = [os.path.join(vd, f) for f in sorted(os.listdir(vd)) if f.startswith('slice_') and f.endswith('.png')]
+    page.set_input_files('#inImages', imgs); page.wait_for_function("document.getElementById('srcInfo').textContent.includes('30 image')", timeout=20000)
+    page.click('#btnExtract'); page.wait_for_function("document.querySelectorAll('#strip .th').length==30", timeout=60000); page.click('input[name=gmode][value=assume]')
+    page.click('#btnSegment'); page.wait_for_function("document.getElementById('segInfo').textContent.startsWith('Skull found')", timeout=60000)
+    vC = vol(page); print(f'      30 images, assumed geometry: {vC:.2f} mL')
+    check('image-stack input within 20 % of truth (assumed pixel size)', abs(vC - truth['truthSliceMl']) / truth['truthSliceMl'] < 0.20, f'{vC:.2f}')
+    # manual capture
+    page.set_input_files('#inVideo', vid); page.wait_for_timeout(1500)
+    page.click('input[name=slmode][value=manual]'); page.click('#btnClearFrames')
+    for t in [2.0, 3.0, 4.0]:
+        page.evaluate(f"(async()=>{{const v=document.getElementById('video');v.currentTime={t};await new Promise(r=>v.addEventListener('seeked',r,{{once:true}}));}})()")
+        page.click('#btnCapture')
+    check('manual capture adds frames', page.evaluate('window.__BEHAVE__.frames.length') == 3)
+    check('no JavaScript errors', not errs, errs[:3])
+    # service worker registered & offline reload
+    page.wait_for_timeout(1000); sw = page.evaluate("navigator.serviceWorker.getRegistration().then(r=>!!r)")
+    check('service worker registered', sw)
+    b.close()
+srv.shutdown()
+print('\nE2E', 'FAILED: ' + ', '.join(fails) if fails else 'all passed'); sys.exit(1 if fails else 0)

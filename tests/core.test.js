@@ -1,0 +1,168 @@
+'use strict';
+const assert = require('assert');
+const B = require('../src/core.js');
+const { makePhantom } = require('./phantom.js');
+
+let pass = 0, fail = 0;
+function t(name, fn) { try { fn(); pass++; console.log('  ok  ' + name); } catch (e) { fail++; console.log('FAIL  ' + name + '\n      ' + e.message); } }
+const within = (v, truth, tol, label) => assert(Math.abs(v - truth) / truth <= tol, `${label}: got ${v.toFixed(2)} vs ${truth.toFixed(2)} (tol ${tol * 100}%)`);
+
+console.log('BEHaVE core tests');
+
+/* ---- morphology & labelling ---- */
+t('erode/dilate/open behave like discs', () => {
+  const w = 40, h = 40, m = new Uint8Array(w * h);
+  for (let y = 10; y < 30; y++) for (let x = 10; x < 30; x++) m[y * w + x] = 1; // 20×20 square
+  m[5 * w + 5] = 1; // speck
+  const o = B.open(m, w, h, 2);
+  assert.strictEqual(o[5 * w + 5], 0, 'speck removed');
+  assert.strictEqual(o[20 * w + 20], 1, 'square kept');
+  const e = B.erode(m, w, h, 3); let c = 0; for (const v of e) c += v;
+  assert.strictEqual(c, 14 * 14 + 0, 'erosion by 3 shrinks 20→14 per side (speck gone)');
+});
+t('labelVolume 3D connectivity', () => {
+  const w = 5, h = 5, d = 3, m = new Uint8Array(w * h * d);
+  m[0 * 25 + 12] = 1; m[1 * 25 + 12] = 1; m[2 * 25 + 12] = 1; m[0 * 25 + 0] = 1;
+  const L = B.labelVolume(m, w, h, d);
+  assert.strictEqual(L.count, 2); assert.deepStrictEqual(L.sizes.slice(1).sort(), [1, 3]);
+});
+t('fillHoles', () => {
+  const w = 20, h = 20, m = new Uint8Array(w * h);
+  for (let i = 5; i < 15; i++) { m[5 * w + i] = m[14 * w + i] = m[i * w + 5] = m[i * w + 14] = 1; }
+  const f = B.fillHoles(m, w, h); assert.strictEqual(f[10 * w + 10], 1); assert.strictEqual(f[2 * w + 2], 0);
+});
+
+/* ---- geometry ---- */
+t('ABC measurement of a known rectangle', () => {
+  const w = 60, h = 60, masks = [];
+  for (let z = 0; z < 5; z++) { const m = new Uint8Array(w * h); for (let y = 20; y < 30; y++) for (let x = 10; x < 40; x++) m[y * w + x] = 1; masks.push(m); }
+  const r = B.measure(masks, w, h, 1, 2); // 30×10 px, 1 mm/px, 2 mm spacing, 5 slices
+  within(r.volMl, 30 * 10 * 5 * 2 / 1000, 1e-9, 'planimetric volume');
+  // longest Feret diameter of a 30×10 rectangle is its diagonal; B is the extent perpendicular to it
+  within(r.abc.Amm, Math.hypot(30, 10), 0.01, 'A'); within(r.abc.Bmm, (2 * 30 * 10) / Math.hypot(30, 10), 0.01, 'B'); within(r.abc.Cmm, 10, 0.01, 'C');
+});
+
+/* ---- overlay parsing ---- */
+t('parseOverlayText — GE style', () => {
+  const o = B.parseOverlayText('Im: 12/30  Thickness: 5.0mm  Loc: I 23.5  W:80 L:40  FOV 220');
+  assert.strictEqual(o.thicknessMm, 5); assert.strictEqual(o.locMm, -23.5); assert.deepStrictEqual(o.win, { W: 80, L: 40 });
+  assert.strictEqual(o.imageNo, 12); assert.strictEqual(o.imageTotal, 30); assert.strictEqual(o.fovMm, 220);
+});
+t('parseOverlayText — Siemens style', () => {
+  const o = B.parseOverlayText('SL 4.0   Loc: -12.5   WW: 80 WL: 35');
+  assert.strictEqual(o.thicknessMm, 4); assert.strictEqual(o.locMm, -12.5);
+});
+t('parseOverlayText — nothing to find', () => assert.deepStrictEqual(B.parseOverlayText('Patient A  Hospital'), {}));
+t('combineOverlay: robust spacing despite an OCR digit error and a dropped frame', () => {
+  const L = [172.5, -67.5, -2.5, 7.5, 67.5, 72.5], I = [0, 1, 14, 15, 27, 28]; // first reading is wrong ("I 72.5" → "172.5"); true spacing 5
+  const r = B.combineOverlay(I.map((index, k) => ({ index, info: { locMm: L[k], thicknessMm: 5 } })));
+  assert(r.spacingMm > 4.75 && r.spacingMm < 5.3, 'spacing ' + r.spacingMm); assert.strictEqual(r.thicknessMm, 5);
+  assert.strictEqual(B.combineOverlay([{ index: 0, info: { locMm: 10 } }, { index: 1, info: { locMm: 15 } }]).spacingMm, 5);
+  assert.strictEqual(B.combineOverlay([{ index: 0, info: {} }]).spacingMm, null);
+});
+
+/* ---- frame selection ---- */
+t('selectDistinct: pauses → one frame per slice, blurred transitions dropped', () => {
+  const ph = makePhantom({ nSlices: 8 }), samples = [];
+  const sigOf = (g) => B.frameSignature(g, ph.w, ph.h);
+  const blurry = (g) => Uint8Array.from(B.blur(g, ph.w, ph.h, 4));
+  ph.slices.forEach((g, i) => {
+    if (i > 0) samples.push(sigOf(blurry(g)), sigOf(blurry(ph.slices[i - 1]))); // fast transition frames: blurred, unrelated
+    for (let k = 0; k < 4; k++) samples.push(sigOf(g)); // 4 samples of a pause
+  });
+  const sel = B.selectDistinct(samples, { thr: 0.4 });
+  assert.strictEqual(sel.length, 8, 'expected 8 slices, got ' + sel.length);
+});
+t('selectDistinct: continuous scrolling keeps every frame', () => {
+  const ph = makePhantom({ nSlices: 10 });
+  const sel = B.selectDistinct(ph.slices.map((g) => B.frameSignature(g, ph.w, ph.h)), { thr: 0.4 });
+  assert.strictEqual(sel.length, 10);
+});
+t('autoDupThreshold: bimodal diffs (noisy camera pauses) → threshold between the clusters', () => {
+  const ph = makePhantom({ nSlices: 20 }), samples = [], noisy = (g, seed) => { const r = require('./phantom.js').rng(seed), o = new Uint8Array(g); for (let i = 0; i < o.length; i++) o[i] = Math.max(0, Math.min(255, o[i] + (r() - 0.5) * 30)); return o; };
+  ph.slices.slice(0, 8).forEach((g, i) => { for (let k = 0; k < 5; k++) samples.push(B.frameSignature(noisy(g, i * 10 + k + 1), ph.w, ph.h)); });
+  const sel = B.selectDistinct(samples, { thr: 'auto' });
+  assert.strictEqual(sel.length, 8, `kept ${sel.length} at thr ${sel.thr && sel.thr.toFixed(2)}`);
+});
+t('autoDupThreshold: continuous scrolling falls back to 0.4', () => {
+  const ph = makePhantom({ nSlices: 20 }); const sel = B.selectDistinct(ph.slices.map((g) => B.frameSignature(g, ph.w, ph.h)), { thr: 'auto' });
+  assert.strictEqual(sel.thr, 0.4); assert.strictEqual(sel.length, 20);
+});
+t('autoCropBox finds the CT image on a 16:9 screen', () => {
+  const ph = makePhantom({ nSlices: 1 }), W = 320, H = 180, scr = new Uint8Array(W * H);
+  const s = 150, ox = 130, oy = 15; // 150-px square placed right of centre
+  const small = B.downsample(ph.slices[0], ph.w, ph.h, s, s);
+  for (let y = 0; y < s; y++) for (let x = 0; x < s; x++) scr[(oy + y) * W + ox + x] = small[y * s + x];
+  for (let x = 5; x < 40; x++) scr[8 * W + x] = 255; // UI text-ish line
+  const c = B.autoCropBox(scr, W, H);
+  assert(c.found, 'found'); const cx = ((c.x0 + c.x1) / 2) * W, cy = ((c.y0 + c.y1) / 2) * H;
+  assert(Math.abs(cx - (ox + s / 2)) < 10 && Math.abs(cy - (oy + s / 2)) < 10, `centre (${cx.toFixed(0)},${cy.toFixed(0)})`);
+});
+
+/* ---- end-to-end on phantoms ---- */
+function run(ph, extra) {
+  const stack = { slices: ph.slices, w: ph.w, h: ph.h };
+  const p = Object.assign({ pxMm: ph.opts.pxMm, spacingMm: ph.opts.spacingMm }, extra);
+  const intra = B.computeIntra(stack, p), seg = B.segment(stack, intra, p), sel = B.autoSelect(seg);
+  const masks = B.selectionMasks(seg, sel), m = B.measure(masks, ph.w, ph.h, p.pxMm, p.spacingMm);
+  return { stack, intra, seg, sel, m, p };
+}
+
+t('phantom: known geometry → volume within 8 % of truth', () => {
+  const ph = makePhantom();
+  const r = run(ph);
+  console.log(`      truth(analytic)=${ph.truthMl.toFixed(2)} mL  truth(sampled)=${ph.truthSliceMl.toFixed(2)} mL  BEHaVE=${r.m.volMl.toFixed(2)} mL  ABC/2=${r.m.abc.volMl.toFixed(2)} mL  thr=${r.seg.thr.toFixed(0)} ref=${r.seg.ref}`);
+  within(r.m.volMl, ph.truthSliceMl, 0.08, 'planimetric');
+  assert.strictEqual(r.seg.comps[0].z1 - r.seg.comps[0].z0 + 1, r.m.nSlices);
+});
+t('phantom: falx and calcification are not picked up as the haemorrhage', () => {
+  const ph = makePhantom(), r = run(ph);
+  const c = r.seg.comps[0]; assert(c.volMl > 10, 'main component should be the clot');
+  // centroid of selected mask must be near the clot centre (x=+25 mm, y=+5 mm)
+  let sx = 0, sy = 0, n = 0; r.m && B.selectionMasks(r.seg, r.sel).forEach((m) => { for (let i = 0; i < m.length; i++) if (m[i]) { sx += i % ph.w; sy += (i / ph.w) | 0; n++; } });
+  const X = (sx / n - ph.w / 2 + 0.5) * ph.opts.pxMm, Y = (sy / n - ph.h / 2 + 0.5) * ph.opts.pxMm;
+  assert(Math.abs(X - 25) < 2 && Math.abs(Y - 5) < 2, `centroid (${X.toFixed(1)}, ${Y.toFixed(1)}) mm`);
+});
+t('phantom: ABC measurements match the ellipsoid (A≈2a, B≈2b) and ABC/2 follows Kothari\'s C rule', () => {
+  const ph = makePhantom(), r = run(ph), h = ph.opts.hem;
+  within(r.m.abc.Amm, 2 * h.a, 0.08, 'A (longest diameter)'); within(r.m.abc.Bmm, 2 * h.b, 0.10, 'B (perpendicular)');
+  within(r.m.abc.volMl, (r.m.abc.Amm * r.m.abc.Bmm * r.m.abc.Cmm) / 2000, 1e-9, 'ABC/2 arithmetic');
+  // Kothari's 75 %/25 % slice rule with 5 mm slices under-counts C for a smooth ellipsoid (known coarseness) — planimetry is primary
+  assert(r.m.abc.Cmm >= 15 && r.m.abc.Cmm <= 30, 'C = ' + r.m.abc.Cmm);
+});
+t('phantom: head-width calibration recovers pixel size within 4 %', () => {
+  const ph = makePhantom(), stack = { slices: ph.slices, w: ph.w, h: ph.h };
+  const intra = B.computeIntra(stack, { pxMm: 0.75 }), wpx = B.estimateHeadWidthPx(intra);
+  within(130 / wpx, ph.opts.pxMm, 0.04, 'mm/px');
+});
+t('phantom: assumed-calibration run gives a volume within 12 %', () => {
+  const ph = makePhantom(), stack = { slices: ph.slices, w: ph.w, h: ph.h };
+  const intra0 = B.computeIntra(stack, { pxMm: 0.75 }), px = 130 / B.estimateHeadWidthPx(intra0);
+  const r = run(ph, { pxMm: px });
+  within(r.m.volMl, ph.truthSliceMl, 0.12, 'volume with assumed head width');
+});
+t('phantom: noisy (σ=14) and a small clot', () => {
+  const ph = makePhantom({ noise: 14, hem: { cx: -30, cy: -20, cz: 10, a: 9, b: 8, c: 8, gray: 210 }, seed: 11 });
+  const r = run(ph);
+  console.log(`      truth(sampled)=${ph.truthSliceMl.toFixed(2)} mL  BEHaVE=${r.m.volMl.toFixed(2)} mL`);
+  within(r.m.volMl, ph.truthSliceMl, 0.25, 'small noisy clot');
+});
+t('phantom: no haemorrhage → ~0 mL', () => {
+  const ph = makePhantom({ hem: { cx: 0, cy: 0, cz: 500, a: 1, b: 1, c: 1, gray: 200 } });
+  const r = run(ph); assert(r.m.volMl < 1, 'false-positive volume ' + r.m.volMl.toFixed(2));
+});
+t('sensitivity bracket contains the estimate', () => {
+  const ph = makePhantom(), r = run(ph), s = B.sensitivity(r.stack, r.seg, r.sel, 5);
+  assert(s.lo >= r.m.volMl * 0.98 && s.hi <= r.m.volMl * 1.02, `lo ${s.lo.toFixed(2)} base ${r.m.volMl.toFixed(2)} hi ${s.hi.toFixed(2)}`);
+});
+t('two clots: compMode=all finds both', () => {
+  const a = makePhantom({ hem: { cx: 25, cy: 5, cz: 0, a: 14, b: 12, c: 12, gray: 200 } });
+  const b = makePhantom({ hem: { cx: -30, cy: -20, cz: 0, a: 10, b: 10, c: 10, gray: 200 } });
+  const merged = a.slices.map((s, k) => { const o = new Uint8Array(s); const sb = b.slices[k]; for (let i = 0; i < o.length; i++) { const x = i % a.w, y = (i / a.w) | 0; if (x < a.w / 2 - 0 && sb[i] > 190 && sb[i] < 235) o[i] = sb[i]; } return o; });
+  const ph = Object.assign({}, a, { slices: merged });
+  const r = run(ph, { compMode: 'all', minVolMl: 0.5 });
+  assert(r.sel.size >= 2, 'selected components: ' + r.sel.size);
+});
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);
