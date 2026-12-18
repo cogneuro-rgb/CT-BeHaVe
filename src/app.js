@@ -323,10 +323,17 @@
   function gmode() { return document.querySelector('input[name=gmode]:checked').value; }
   function applyGeoMode() {
     const m = gmode(), assume = m === 'assume';
-    if (assume) { $('gSpacing').value = 5; $('gW').value = 80; $('gL').value = 40; $('gHead').value = 130; $('gSeries').value = ''; $('gCropW').value = ''; }
+    if (assume) { S.useSpans = false; $('gSpacing').value = 5; $('gW').value = 80; $('gL').value = 40; $('gHead').value = 130; $('gSeries').value = ''; $('gCropW').value = ''; }
     ['gSpacing', 'gW', 'gL', 'gHead', 'gSeries'].forEach((i) => ($(i).disabled = assume));
     $('lblCropW').hidden = m !== 'manual'; $('btnOcr').hidden = m !== 'extract'; $('btnRuler').hidden = assume;
     updateGeoInfo();
+  }
+  function frameNums() { const v = S.frames.map((f) => f.imgNo); return v.length >= 2 && v.every((x) => typeof x === 'number' && isFinite(x)) ? v : null; }
+  function spansNow() { const n = frameNums(); return S.useSpans && S.thickness && n ? B.spansFromImageNumbers(n, S.thickness) : null; }
+  function checksNow() {
+    if (!S.meas || !S.seg) return [];
+    const n = frameNums(), p = S.seg.p, g = S.geo.resolved || { src: {} };
+    return B.volumeChecks({ areasMm2: S.meas.areasMm2, nums: n, thickness: S.thickness || null, spacing: p.spacingMm, volMl: S.meas.volMl, abcMl: S.meas.abc ? S.meas.abc.volMl : null, imgInfo: S.imgInfo, pxAssumed: !!g.src.pxAssumed });
   }
   function effSpacing() {
     const base = +$('gSpacing').value || 5, series = +$('gSeries').value;
@@ -360,6 +367,37 @@
     for (let j = 0; j < d.length; j += 4) { const g = 255 - (d[j] * 0.299 + d[j + 1] * 0.587 + d[j + 2] * 0.114); d[j] = d[j + 1] = d[j + 2] = g; }
     x.putImageData(im, 0, 0); return c;
   }
+  function wordsOf(d) { if (d.words && d.words.length) return d.words; const out = []; (d.blocks || []).forEach((b) => (b.paragraphs || []).forEach((p) => (p.lines || []).forEach((l) => (l.words || []).forEach((x) => out.push(x))))); return out; }
+  async function readAllImageNumbers(w, items, picks) {
+    // locate the image-number label on one of the OCR'd frames: word like "Im:22" / "m:22"
+    let box = null, scale = 1;
+    for (const it of items) {
+      if (!it.words) continue;
+      for (let k = 0; k < it.words.length && !box; k++) {
+        const t = it.words[k].text || '';
+        if (/^(?:I?m|Im|Image|Img)[:=]?\d{1,4}$/i.test(t) || /^(?:I?m|Im)[:=]$/i.test(t)) { const b = it.words[k].bbox, nx = /[:=]$/.test(t) && it.words[k + 1] ? it.words[k + 1].bbox : null; box = { x0: b.x0, y0: b.y0, x1: nx ? nx.x1 : b.x1, y1: Math.max(b.y1, nx ? nx.y1 : 0) }; }
+      }
+      if (box) break;
+    }
+    if (!box) return;
+    const raw = new Array(S.frames.length).fill(null);
+    await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: 'Im:=0123456789' });
+    try {
+      for (let i = 0; i < S.frames.length; i++) {
+        $('geoInfo').textContent = `Reading image numbers… ${i + 1}/${S.frames.length}`;
+        const c = await frameCanvasForOcr(i), pad = Math.round((box.y1 - box.y0) * 0.5), x0 = Math.max(0, box.x0 - pad), y0 = Math.max(0, box.y0 - pad), cw = Math.min(c.width - x0, box.x1 - box.x0 + 3 * pad + 20), ch = Math.min(c.height - y0, box.y1 - box.y0 + 2 * pad);
+        const cc = document.createElement('canvas'); cc.width = cw * 2; cc.height = ch * 2; const cx = cc.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, cc.width, cc.height); cx.drawImage(c, x0, y0, cw, ch, 0, 0, cw * 2, ch * 2);
+        const r = await w.recognize(cc), m = /(\d{1,4})\s*$/.exec((r.data.text || '').trim()); raw[i] = m ? +m[1] : null;
+      }
+    } finally { await w.setParameters({ tessedit_pageseg_mode: '11', tessedit_char_whitelist: '' }); }
+    S.rawNos = raw; const cl = B.cleanImageNumbers(raw);
+    if (cl.ok) { cl.nums.forEach((v, i) => (S.frames[i].imgNo = v)); S.imgInfo = { read: cl.read, dropped: cl.dropped.length, interpolated: cl.interpolated, merged: 0 }; S.useSpans = !!S.thickness;
+      // frames that show the same viewer image are duplicates (noise or scroll blends split them): keep the sharpest of each run
+      const keep = []; let i = 0;
+      while (i < S.frames.length) { let j = i; while (j + 1 < S.frames.length && Math.abs(S.frames[j + 1].imgNo - S.frames[i].imgNo) < 0.5) j++; let best = i, bs = -1; for (let k = i; k <= j; k++) { const sh = B.frameSignature(S.frames[k].gray, S.W, S.H).sharp; if (sh > bs) { bs = sh; best = k; } } keep.push(best); i = j + 1; }
+      if (keep.length < S.frames.length && !S.seg) { S.imgInfo.merged = S.frames.length - keep.length; const ks = new Set(keep), isRaw = (k) => raw[k] != null; S.imgInfo.read = keep.filter(isRaw).length; S.imgInfo.dropped = cl.dropped.filter((k) => ks.has(k)).length; S.imgInfo.interpolated = keep.filter((k) => !isRaw(k) || cl.dropped.includes(k)).length - S.imgInfo.dropped + 0; S.frames = keep.map((k) => S.frames[k]); afterFrames(true); }
+    }
+  }
   async function runOcr() {
     if (!S.frames.length) return toast('Extract slices first.');
     if (S.src.type === 'live') { $('geoInfo').textContent = 'OCR needs a video file or images, not live capture.'; return; }
@@ -370,12 +408,16 @@
       const items = [];
       for (let k = 0; k < picks.length; k++) {
         $('geoInfo').textContent = `Reading overlay text… ${k + 1}/${picks.length}`;
-        const c = await frameCanvasForOcr(picks[k]), r = await w.recognize(c);
-        items.push({ index: picks[k], text: r.data.text, info: B.parseOverlayText(r.data.text) });
+        const c = await frameCanvasForOcr(picks[k]), r = await w.recognize(c, {}, { text: true, blocks: true });
+        items.push({ index: picks[k], text: r.data.text, words: wordsOf(r.data), info: B.parseOverlayText(r.data.text) });
       }
       const comb = B.combineOverlay(items); S.ocrInfo = { items, comb };
+      // read the image number on EVERY kept frame (small crop around the label found above), then clean outliers
+      S.useSpans = false; S.imgInfo = null; S.thickness = comb.thicknessMm || null;
+      try { await readAllImageNumbers(w, items, picks); } catch (e) { console.error(e); }
       const found = [];
-      if (comb.spacingMm) { $('gSpacing').value = +comb.spacingMm.toFixed(2); $('gSeries').value = ''; found.push(comb.fromImages ? `spacing ${fmt(comb.spacingMm, 2)} mm (= ${comb.thicknessMm} mm thickness × ${fmt(comb.imgPerFrame, 2)} images per kept frame, from image numbers)` : `spacing ${fmt(comb.spacingMm, 2)} mm (from slice locations)`); S.geo.src.spacing = comb.fromImages ? 'overlay image numbers × thickness' : 'overlay slice locations'; }
+      if (S.useSpans && S.thickness && frameNums()) { const sp = spansNow(), mean = sp.reduce((s, x) => s + x, 0) / sp.length; $('gSpacing').value = +mean.toFixed(2); $('gSeries').value = ''; found.push(`image numbers read on ${S.imgInfo.read}/${S.frames.length} frames × ${S.thickness} mm thickness → per-frame spacing ${fmt(Math.min(...sp), 1)}–${fmt(Math.max(...sp), 1)} mm (mean ${fmt(mean, 2)})`); S.geo.src.spacing = 'per-frame: viewer image numbers × thickness'; }
+      else if (comb.spacingMm) { $('gSpacing').value = +comb.spacingMm.toFixed(2); $('gSeries').value = ''; found.push(comb.fromImages ? `spacing ${fmt(comb.spacingMm, 2)} mm (= ${comb.thicknessMm} mm thickness × ${fmt(comb.imgPerFrame, 2)} images per kept frame, from image numbers)` : `spacing ${fmt(comb.spacingMm, 2)} mm (from slice locations)`); S.geo.src.spacing = comb.fromImages ? 'overlay image numbers × thickness' : 'overlay slice locations'; }
       else if (comb.thicknessMm) { $('gSpacing').value = comb.thicknessMm; found.push(`thickness ${comb.thicknessMm} mm`); S.geo.src.spacing = 'overlay slice thickness (frames assumed contiguous)'; }
       if (comb.win && comb.win.W) { $('gW').value = comb.win.W; $('gL').value = comb.win.L; found.push(`window W${comb.win.W}/L${comb.win.L}`); S.geo.src.win = 'overlay text'; }
       S.ocrInfo.summary = found.length ? 'OCR found: ' + found.join(', ') : 'OCR found no thickness / location / window text — using the values below';
@@ -445,9 +487,9 @@
 
   function update() {
     if (!S.seg) return;
-    const p = S.seg.p; S.masks = B.selectionMasks(S.seg, S.sel); applyEdits(); S.meas = B.measure(S.masks, S.stack.w, S.stack.h, p.pxMm, p.spacingMm);
+    const p = S.seg.p; S.masks = B.selectionMasks(S.seg, S.sel); applyEdits(); S.meas = B.measure(S.masks, S.stack.w, S.stack.h, p.pxMm, p.spacingMm, spansNow());
     renderViewer(); renderBars(); renderResult();
-    clearTimeout(update.t); update.t = setTimeout(() => { if (!S.seg) return; S.sens = hasEdits() ? null : B.sensitivity(S.stack, S.seg, S.sel, 5); computeExtras(); renderResult(); renderIch(); renderViewer(); }, 450);
+    clearTimeout(update.t); update.t = setTimeout(() => { if (!S.seg) return; S.sens = hasEdits() ? null : B.sensitivity(S.stack, S.seg, S.sel, 5); if (S.sens && S.meas && S.meas.spans) { const uni = S.meas.areasMm2.reduce((s, x) => s + x, 0) * S.seg.p.spacingMm / 1000, f = uni ? S.meas.volMl / uni : 1; S.sens = { lo: S.sens.lo * f, hi: S.sens.hi * f }; } computeExtras(); renderResult(); renderIch(); renderViewer(); }, 450);
   }
 
   /* ------------------------------------------------------------------- viewer */
@@ -636,6 +678,12 @@
     w.push('Intraventricular blood connected to the clot cannot be separated automatically — tap the region to exclude it if the outline includes it.');
     return w;
   }
+  const CHK_ICON = { ok: '✔', warn: '⚠', fail: '✖', na: '–' };
+  function checksHtml() {
+    const cs = checksNow(); if (!cs.length) return '';
+    const bad = cs.filter((c) => c.status === 'warn' || c.status === 'fail').length;
+    return `<details class="checks" ${bad ? 'open' : ''}><summary><b>Accuracy checks</b> — ${cs.filter((c) => c.status === 'ok').length} passed${bad ? `, <span class="cw">${bad} to look at</span>` : ''}</summary><ul>${cs.map((c) => `<li class="chk ${c.status}"><span>${CHK_ICON[c.status]}</span><div><b>${c.title}.</b> ${c.text}</div></li>`).join('')}</ul></details>`;
+  }
   function renderResult() {
     const el = $('result'); if (!S.meas || !S.geo.resolved) return;
     const m = S.meas, p = S.seg.p, g = S.geo.resolved, abc = m.abc;
@@ -657,6 +705,7 @@
         <div class="card find"><b>Intraventricular extension</b><span>${iv.main}</span><br><small>${iv.sub}</small></div>
       </div>
       <ul>${warns.map((x) => `<li class="warn">${x}</li>`).join('')}</ul>
+      ${checksHtml()}
       <div class="disc">Research prototype, not a medical device and not clinically validated. Intended to support — never replace — review of the CT by a clinician. Estimates come from displayed grey levels in a recorded image.</div>`;
   }
   function summaryText() {
@@ -666,6 +715,7 @@
       a ? `ABC/2: ${fmt(a.volMl)} mL  (A ${fmt(a.Amm / 10)} × B ${fmt(a.Bmm / 10)} × C ${fmt(a.Cmm / 10)} cm)` : '',
       `Slices: ${S.frames.length} used, haematoma on ${m.nSlices}; spacing ${fmt(p.spacingMm, 2)} mm (${g.src.spacing}); pixel ${p.pxMm.toFixed(3)} mm (${g.src.px}); threshold grey ${S.seg.thr.toFixed(0)}`,
       `Midline shift: ${shiftText().main} (${shiftText().sub})`, `Intraventricular extension: ${ivhText().main}${$('ichIvh').checked ? ' (marked present)' : ''}`, (() => { const r = ichResult(); return r ? `ICH score ${r.total}/6 - 30-day mortality in published cohorts ${r.mortality}` : ''; })(),
+      'Checks: ' + checksNow().map((c) => `${c.status.toUpperCase()} ${c.title}`).join('; '),
       'Caveats: ' + warningsList().join(' | ')].filter(Boolean).join('\n');
   }
 
@@ -728,6 +778,9 @@
     y = pdf.para(`Midline shift: ${shT.main} - ${shT.sub}.`, M, y, W - 2 * M, { size: 9.5, bold: shT.sig }) + 1;
     y = pdf.para(`Intraventricular extension: ${$('ichIvh').checked ? 'PRESENT (marked by the reader)' : 'not marked'}; automatic suggestion: ${ivT.main}${ivT.sub ? ' - ' + ivT.sub : ''}.`, M, y, W - 2 * M, { size: 9.5 }) + 1;
     if (ich) { y = pdf.para(`ICH score ${ich.total}/6 (GCS ${ich.o.gcs} = ${ich.parts.gcs}, age ${ich.o.age} y = ${ich.parts.age}, volume ${fmt(ich.o.volMl)} mL = ${ich.parts.volume}, IVH = ${ich.parts.ivh}, infratentorial = ${ich.parts.infratentorial}). 30-day mortality in published cohorts: ${ich.mortality}.`, M, y, W - 2 * M, { size: 9.5, bold: true }) + 1; y = pdf.para('The ICH score ranks groups of patients; it is not an individual prognosis and should not on its own be used to limit treatment.', M, y, W - 2 * M, { size: 8.5, color: grey }) + 1; }
+    { const cs = checksNow(); if (cs.length) { y += 12; pdf.text('Accuracy checks', M, y, { size: 11, bold: true, color: teal }); y += 14;
+      pdf.text(`${cs.filter((c) => c.status === 'ok').length} of ${cs.length} passed`, M, y, { size: 9, color: grey }); y += 12;
+      for (const c of cs) if (c.status === 'warn' || c.status === 'fail') y = pdf.para((c.status === 'fail' ? '[FAIL] ' : '[CHECK] ') + c.title + ': ' + c.text, M, y, W - 2 * M, { size: 8.5, color: grey }) + 2; } }
     y += 12; pdf.text('Caveats', M, y, { size: 11, bold: true, color: teal }); y += 14;
     for (const w of warningsList()) y = pdf.para('- ' + w.replace(/<[^>]+>/g, ''), M, y, W - 2 * M, { size: 9, color: grey }) + 2;
     y += 8; pdf.text('Method', M, y, { size: 11, bold: true, color: teal }); y += 14;
@@ -786,6 +839,7 @@
     $('btnFullCrop').onclick = () => { S.crop = { x0: 0, y0: 0, x1: 1, y1: 1 }; syncSliders(); drawCrop(); };
     $('btnGrab').onclick = () => { const v = $('video'); if (v.videoWidth) { S.preview = fullCanvas(v, v.videoWidth, v.videoHeight, 960); drawCrop(); autoCrop(true); } };
     document.querySelectorAll('input[name=slmode]').forEach((r) => (r.onchange = () => setMode(r.value)));
+    $('gSpacing').addEventListener('input', () => { S.useSpans = false; });
     $('dupAuto').onchange = () => ($('dupThr').disabled = $('dupAuto').checked); $('dupThr').disabled = true;
     $('fps').oninput = () => { S.fpsUser = true; $('fpsO').textContent = $('fps').value; }; $('dupThr').oninput = () => ($('dupO').textContent = (+$('dupThr').value).toFixed(3));
     $('btnExtract').onclick = extract; $('btnCancel').onclick = () => { S.cancel = true; }; $('btnCapture').onclick = captureCurrent;

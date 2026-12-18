@@ -78,3 +78,8 @@ footer{max-width:880px;margin:0 auto;padding:6px 14px 24px;color:var(--mut);font
 .ichout table{border-collapse:collapse;margin:6px 0;font-size:13px}.ichout td{padding:2px 10px 2px 0}
 .ichout .risk{font-weight:600}
 .card.find b{color:#0b4f6c}
+
+.checks{margin:10px 0;border:1px solid var(--line,#2a3a4a);border-radius:10px;padding:6px 10px;background:rgba(255,255,255,.03)}
+.checks summary{cursor:pointer;padding:4px 0}.checks .cw{color:#f0b429}
+.checks ul{list-style:none;margin:6px 0;padding:0}.chk{display:flex;gap:8px;margin:6px 0;font-size:.88em;line-height:1.35}
+.chk>span{width:1.3em;flex:none;text-align:center}.chk.ok>span{color:#3ecf8e}.chk.warn>span{color:#f0b429}.chk.fail>span{color:#ff5c5c}.chk.na>span{color:#8aa}

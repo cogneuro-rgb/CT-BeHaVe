@@ -14,7 +14,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const B = { version: '0.4.4' };
+  const B = { version: '0.5.0' };
 
   /* ------------------------------------------------------------------ basics */
 
@@ -558,12 +558,13 @@
    * Volume from per-slice masks. Planimetric (sum of area × spacing) is the primary number;
    * ABC/2 (Kothari, with the 75 % / 25 % rule for C) is reported for comparison.
    */
-  B.measure = function (masks, w, h, pxMm, spacingMm) {
+  B.measure = function (masks, w, h, pxMm, spacingMm, spans) {
     const areasPx = masks.map((m) => { let c = 0; for (let i = 0; i < m.length; i++) c += m[i]; return c; });
     const areasMm2 = areasPx.map((a) => a * pxMm * pxMm);
-    const volMl = (areasMm2.reduce((s, a) => s + a, 0) * spacingMm) / 1000;
+    if (spans && spans.length !== masks.length) spans = null; // per-frame spans (from image numbers) apply only to the frames they were read for
+    const volMl = (areasMm2.reduce((s, a, i) => s + a * (spans ? spans[i] : spacingMm), 0)) / 1000;
     let iMax = 0; areasPx.forEach((a, i) => { if (a > areasPx[iMax]) iMax = i; });
-    const res = { volMl, areasPx, areasMm2, nSlices: areasPx.filter((a) => a > 0).length, abc: null };
+    const res = { volMl, areasPx, areasMm2, nSlices: areasPx.filter((a) => a > 0).length, abc: null, spans: spans || null };
     if (areasPx[iMax] > 0) {
       const hull = B.convexHull(B.boundaryCorners(masks[iMax], w, h));
       let A = 0, ai = 0, aj = 0;
@@ -575,14 +576,90 @@
       let lo = Infinity, hi = -Infinity;
       for (const p of hull) { const t = -p[0] * uy + p[1] * ux; if (t < lo) lo = t; if (t > hi) hi = t; }
       let Cn = 0;
-      areasPx.forEach((a) => { const r = a / areasPx[iMax]; Cn += r >= 0.75 ? 1 : r >= 0.25 ? 0.5 : 0; });
-      const Amm = A * pxMm, Bmm = (hi - lo) * pxMm, Cmm = Cn * spacingMm;
+      let Cmm = 0; areasPx.forEach((a, i) => { const r = a / areasPx[iMax]; Cmm += (r >= 0.75 ? 1 : r >= 0.25 ? 0.5 : 0) * (spans ? spans[i] : spacingMm); });
+      const Amm = A * pxMm, Bmm = (hi - lo) * pxMm;
       res.abc = { sliceIndex: iMax, Amm, Bmm, Cmm, volMl: (Amm * Bmm * Cmm) / 2 / 1000 };
     }
     return res;
   };
 
   /** Volume range when the threshold moves by ±dHU (keeps only voxels linked to the current selection). */
+  /* ---- slice numbering & accuracy checks ---- */
+  /** Viewer image numbers read by OCR (null = unread) → a clean monotonic sequence. Outliers (misread digits) are dropped by longest-monotonic-subsequence, gaps interpolated. */
+  B.cleanImageNumbers = function (raw) {
+    const n = raw.length, idx = []; raw.forEach((v, i) => { if (v != null && isFinite(v)) idx.push(i); });
+    if (idx.length < 3) return { ok: false, read: idx.length, nums: null, dropped: [], interpolated: 0, dir: 0 };
+    const sl = []; for (let a = 0; a < idx.length; a++) for (let b = a + 1; b < idx.length; b++) sl.push((raw[idx[b]] - raw[idx[a]]) / (idx[b] - idx[a]));
+    sl.sort((x, y) => x - y); const dir = sl[sl.length >> 1] >= 0 ? 1 : -1;
+    const m = idx.length, len = new Array(m).fill(1), prev = new Array(m).fill(-1);
+    for (let i = 0; i < m; i++) for (let j = 0; j < i; j++) if (dir * (raw[idx[i]] - raw[idx[j]]) >= 0 && len[j] + 1 > len[i]) { len[i] = len[j] + 1; prev[i] = j; }
+    let end = 0; for (let i = 1; i < m; i++) if (len[i] > len[end]) end = i;
+    const keep = new Set(); for (let k = end; k >= 0; k = prev[k]) keep.add(idx[k]);
+    const kept = idx.filter((i) => keep.has(i)), dropped = idx.filter((i) => !keep.has(i));
+    const slope = (() => { const d = []; for (let i = 1; i < kept.length; i++) d.push((raw[kept[i]] - raw[kept[i - 1]]) / (kept[i] - kept[i - 1])); d.sort((x, y) => x - y); return d.length ? d[d.length >> 1] : dir; })();
+    const nums = new Array(n); let interp = 0;
+    for (let i = 0; i < n; i++) {
+      if (keep.has(i)) { nums[i] = raw[i]; continue; }
+      interp++; let lo = -1, hi = -1; for (const k of kept) { if (k < i) lo = k; else if (k > i && hi < 0) hi = k; }
+      nums[i] = lo >= 0 && hi >= 0 ? raw[lo] + ((raw[hi] - raw[lo]) * (i - lo)) / (hi - lo) : lo >= 0 ? raw[lo] + slope * (i - lo) : raw[hi] - slope * (hi - i);
+    }
+    return { ok: true, read: idx.length, nums, dropped, interpolated: interp, dir };
+  };
+  /** Slice thickness each kept frame stands for: half the image-number distance to each neighbour (ends: half a gap plus half an image). Σ spans = thickness × images covered. */
+  B.spansFromImageNumbers = function (nums, thickness) {
+    const n = nums.length; if (n < 2) return null;
+    const g = []; for (let i = 0; i < n - 1; i++) g.push(Math.max(0.5, Math.abs(nums[i + 1] - nums[i])));
+    return nums.map((_, i) => thickness * ((i === 0 ? g[0] / 2 + 0.5 : i === n - 1 ? g[n - 2] / 2 + 0.5 : (g[i - 1] + g[i]) / 2)));
+  };
+  /**
+   * Independent checks on the slice numbering and the volume. ctx: { areasMm2, nums|null, thickness|null, spacing (uniform mm), volMl, abcMl|null,
+   * imgInfo: {read, dropped, interpolated}|null, pxAssumed }. Returns [{id, status:'ok'|'warn'|'fail'|'na', title, text}].
+   */
+  B.volumeChecks = function (ctx) {
+    const A = ctx.areasMm2, n = A.length, out = [], add = (id, status, title, text) => out.push({ id, status, title, text });
+    const pos = A.map((a, i) => (a > 0 ? i : -1)).filter((i) => i >= 0), pct = (x) => Math.round(100 * x) + ' %';
+    const volOf = (ids) => {
+      const sp = ctx.nums && ctx.thickness ? B.spansFromImageNumbers(ids.map((i) => ctx.nums[i]), ctx.thickness) : null; if (ids.length < 2) return null;
+      let stride = (ids[ids.length - 1] - ids[0]) / (ids.length - 1) || 1; return ids.reduce((s, i, k) => s + A[i] * (sp ? sp[k] : ctx.spacing * stride), 0) / 1000;
+    };
+    // 1. numbering
+    if (!ctx.nums) add('numbers', 'warn', 'Image numbers', 'Viewer image numbers were not read, so the spacing between kept frames is an assumption or an average. Run “Read overlay text (OCR)”, or enter the spacing and series length yourself.');
+    else {
+      const ii = ctx.imgInfo || {}, drop = ii.dropped || 0;
+      add('numbers', drop + (ii.interpolated || 0) > 0.1 * n ? 'warn' : 'ok', 'Image numbers', `Read on ${ii.read} of ${n} frames${drop ? `, ${drop} implausible reading(s) discarded` : ''}${ii.interpolated ? `, ${ii.interpolated} frame number(s) interpolated` : ''}; numbers increase steadily along the frames.${ii.merged ? ` ${ii.merged} repeated frame(s) showing an image already captured were merged.` : ''}`);
+      let dup = 0; for (let i = 1; i < n; i++) if (Math.abs(ctx.nums[i] - ctx.nums[i - 1]) < 0.5) dup++;
+      add('dupes', dup ? 'warn' : 'ok', 'No repeated images', dup ? `${dup} neighbouring frame pair(s) show the same image number: a duplicate may not have been merged (it would be counted twice).` : 'Every kept frame has a different image number, so no slice is counted twice.');
+    }
+    // 2. coverage in the haematoma range
+    if (ctx.nums && pos.length) {
+      const f0 = pos[0], f1 = pos[pos.length - 1], imgs = Math.abs(ctx.nums[f1] - ctx.nums[f0]) + 1, got = f1 - f0 + 1, skipped = Math.max(0, imgs - got), fr = imgs ? skipped / imgs : 0;
+      add('coverage', fr > 0.75 ? 'fail' : fr > 0.5 ? 'warn' : 'ok', 'Images captured over the haematoma', `The haematoma spans about ${Math.round(imgs)} images; ${got} were captured, ${Math.round(skipped)} (${pct(fr)}) were skipped by the scrolling and are covered by interpolation. ${fr > 0.5 ? 'Scroll more slowly over the haematoma and re-record for a firmer number.' : ''}`.trim());
+    } else if (!ctx.nums) add('coverage', 'na', 'Images captured over the haematoma', 'Needs image numbers.');
+    // 3. sub-sampling stability: result must not depend on which frames were kept
+    if (pos.length >= 6) {
+      const all = A.map((_, i) => i), ev = all.filter((i) => i % 2 === 0), od = all.filter((i) => i % 2 === 1), v2 = [volOf(ev), volOf(od)];
+      const th = [0, 1, 2].map((k) => volOf(all.filter((i) => i % 3 === k)));
+      const rel = (v) => (v.every((x) => x != null) && (v[0] + v[1]) ? Math.abs(v[0] - v[1]) / ((v[0] + v[1]) / 2) : null), r2 = rel(v2);
+      const mt = th.every((x) => x != null) ? th.reduce((s, x) => s + x, 0) / 3 : null, r3 = mt ? (Math.max(...th) - Math.min(...th)) / mt : null;
+      if (r2 != null) add('subsample', r2 > 0.25 ? 'fail' : r2 > 0.1 ? 'warn' : 'ok', 'Same volume from different frames', `Using only every other frame gives ${v2[0].toFixed(1)} mL (even frames) and ${v2[1].toFixed(1)} mL (odd frames), a difference of ${pct(r2)}${r3 != null ? `; every third frame ranges over ${pct(r3)}` : ''}. A reliable volume does not depend on which frames happened to be kept.`);
+    } else add('subsample', 'na', 'Same volume from different frames', 'Fewer than 6 haematoma slices: too few to split the frames.');
+    // 4. per-frame spans vs one average spacing
+    if (ctx.nums && ctx.thickness) {
+      const sp = B.spansFromImageNumbers(ctx.nums, ctx.thickness), vs = A.reduce((s, a, i) => s + a * sp[i], 0) / 1000, mean = sp.reduce((s, x) => s + x, 0) / n, vu = A.reduce((s, a) => s + a * mean, 0) / 1000, r = vs ? Math.abs(vs - vu) / vs : 0;
+      add('spans', r > 0.15 ? 'warn' : 'ok', 'Uneven scrolling speed', `Per-frame spacing (${Math.min(...sp).toFixed(1)}–${Math.max(...sp).toFixed(1)} mm) gives ${vs.toFixed(1)} mL, one average spacing (${mean.toFixed(2)} mm) would give ${vu.toFixed(1)} mL (${pct(r)} apart).`);
+    }
+    // 5. truncation and internal gaps
+    if (pos.length) {
+      add('ends', pos[0] === 0 || pos[pos.length - 1] === n - 1 ? 'warn' : 'ok', 'Haematoma fully captured', pos[0] === 0 || pos[pos.length - 1] === n - 1 ? 'The haematoma reaches the first or last frame: part of it may be outside the recording, so the volume is a lower bound.' : 'The haematoma starts and ends inside the recorded slices.');
+      const hole = []; for (let i = pos[0]; i <= pos[pos.length - 1]; i++) if (A[i] === 0) hole.push(i + 1);
+      add('holes', hole.length ? 'warn' : 'ok', 'No empty frame inside the haematoma', hole.length ? `Frame(s) ${hole.join(', ')} have no haematoma between slices that do: a blank or mis-detected frame (check the viewer).` : 'No frame without haematoma between slices that contain it.');
+    }
+    // 6. comparison with ABC/2 and scale
+    if (ctx.abcMl && ctx.volMl) { const r = ctx.abcMl / ctx.volMl; add('abc', r < 0.5 || r > 1.5 ? 'warn' : 'ok', 'Agrees with ABC/2', `ABC/2 gives ${ctx.abcMl.toFixed(1)} mL, ${pct(r)} of the planimetric ${ctx.volMl.toFixed(1)} mL (ABC/2 typically runs 10-30 % lower for irregular clots).`); }
+    if (ctx.pxAssumed) add('scale', 'warn', 'Pixel scale', 'The pixel size comes from an assumed 130 mm intracranial width: volume scales with its square (about ±10–16 %). Use the ruler or enter the head width to remove this uncertainty.');
+    return out;
+  };
+
   B.sensitivity = function (stack, seg, sel, deltaHU) {
     deltaHU = deltaHU || 5;
     const { p, w, h, d } = seg, wh = w * h, selMasks = B.selectionMasks(seg, sel);

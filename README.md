@@ -134,3 +134,7 @@ The camera frame rate is measured automatically from the video's frame timestamp
 
 ### v0.4.4
 Midline: one line for the whole stack. The interhemispheric line is found where it is clear (vault levels), the consensus position and tilt of the confident slices is taken (a CT stack is a rigid head), and each slice is only searched near it; skull-base slices with no visible falx now use the consensus line instead of a wrong ridge.
+
+### v0.5.0 – accuracy checks
+- OCR now reads the viewer image number on every kept frame (not just a few); misreads are removed (longest monotonic run), gaps interpolated, repeated images merged. Volume = sum(area × per-frame span), where a frame stands for half the image-number distance to each neighbour × slice thickness.
+- New **Accuracy checks** panel (also in the PDF): numbering read and monotonic, no image counted twice, share of images skipped over the haematoma, volume from even / odd / thirds of the frames (must agree), per-frame vs average spacing, haematoma not cut off at either end, no empty frame inside it, agreement with ABC/2, assumed pixel scale.

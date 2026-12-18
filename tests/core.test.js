@@ -101,6 +101,30 @@ t('selectDistinct(norm): slow drift inside one pause is not split (running-mean 
   for (let k = 0; k < 12; k++) { const o = new Uint8Array(g); for (let i = 0; i < o.length; i++) o[i] = Math.min(255, o[i] + k); samples.push(B.frameSignature(o, ph.w, ph.h)); }
   assert.strictEqual(B.selectDistinct(samples, { thr: 0.05, norm: true }).length, 1);
 });
+t('cleanImageNumbers: misread digit dropped, gap interpolated, repeats kept', () => {
+  const r = B.cleanImageNumbers([4, 4, 6, null, 9, 99, 12, 13, 13, 17]);
+  assert.ok(r.ok); assert.deepStrictEqual(r.dropped, [5]); assert.strictEqual(r.nums[3], 7.5); assert.strictEqual(r.nums[5], 10.5); assert.strictEqual(r.nums[1], 4);
+  assert.strictEqual(B.cleanImageNumbers([1, null, null]).ok, false);
+  const d = B.cleanImageNumbers([30, 28, 27, 25]); assert.strictEqual(d.dir, -1); assert.deepStrictEqual(d.nums, [30, 28, 27, 25]);
+});
+t('spansFromImageNumbers: spans add up to thickness x images covered', () => {
+  const sp = B.spansFromImageNumbers([10, 12, 13, 16], 2); assert.deepStrictEqual(sp, [3, 3, 4, 4]);
+  assert.strictEqual(sp.reduce((a, b) => a + b, 0), 2 * (16 - 10 + 1));
+});
+t('measure with per-frame spans: volume = sum(area x span)', () => {
+  const w = 10, h = 10, m1 = new Uint8Array(100).fill(1), m2 = new Uint8Array(100).fill(1);
+  const r = B.measure([m1, m2], w, h, 1, 5, [2, 6]); assert.ok(Math.abs(r.volMl - (100 * 2 + 100 * 6) / 1000) < 1e-9);
+  assert.ok(Math.abs(B.measure([m1, m2], w, h, 1, 5).volMl - 1) < 1e-9);
+});
+t('volumeChecks: stable clot passes; lopsided sampling and truncation are flagged', () => {
+  const A = [0, 0, 100, 300, 500, 520, 480, 300, 120, 0, 0, 0], nums = [1, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18];
+  const ok = B.volumeChecks({ areasMm2: A, nums, thickness: 2, spacing: 3, volMl: 7, abcMl: 6, imgInfo: { read: 12 } });
+  assert.ok(ok.every((c) => c.status === 'ok'), JSON.stringify(ok.filter((c) => c.status !== 'ok')));
+  const cut = B.volumeChecks({ areasMm2: [300, 500, 520, 480, 300, 100, 0, 0], nums: null, spacing: 2, volMl: 5 });
+  assert.ok(cut.find((c) => c.id === 'ends').status === 'warn'); assert.ok(cut.find((c) => c.id === 'numbers').status === 'warn');
+  const spiky = B.volumeChecks({ areasMm2: [0, 100, 900, 100, 900, 100, 900, 100, 0], nums: null, spacing: 2, volMl: 5 });
+  assert.notStrictEqual(spiky.find((c) => c.id === 'subsample').status, 'ok');
+});
 t('autoCropBox finds the CT image on a 16:9 screen', () => {
   const ph = makePhantom({ nSlices: 1 }), W = 320, H = 180, scr = new Uint8Array(W * H);
   const s = 150, ox = 130, oy = 15; // 150-px square placed right of centre
