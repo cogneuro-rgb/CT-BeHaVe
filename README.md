@@ -17,7 +17,7 @@ your own device — no server, no upload, works offline once loaded (installable
 
 | Step | What you do | Options |
 |---|---|---|
-| **1 Input** | 📹 *Record video* (phone camera), *Choose video*, *Choose images*, or *Live camera* | One-tap **⚡ Run default** = assume everything and go |
+| **1 Input** | 📹 *Record video* (phone camera), *Choose video*, *Choose images*, or *Live camera* | One-tap **⚡ Run default** = extract slices, read the overlay (OCR) for thickness / image numbers / window, fall back to assumptions only for what is missing |
 | **2 Slices** | CT image is auto-located (adjust crop sliders if needed) | **Auto** — detect distinct slices, de-duplicating pauses (sensitivity picked automatically, or manual) · **Manual** — scrub / live camera and tap *Capture* on each slice · **Default** — N evenly spaced frames |
 | **3 Geometry** | Slice spacing, window, pixel size | **Extract** — offline OCR reads `Thickness`, `Loc`, `W/L` burned into the viewer; pixel size from skull width · **Manual** — type numbers or use the *ruler* (tap two points, enter mm) · **Assume** — 5 mm, W80/L40, intracranial width 130 mm |
 | **4 Segment & review** | Auto segmentation; scroll slices; **tap a red region to exclude it, a yellow candidate to include it** | Threshold: relative to brain (+15 HU) / absolute (50 HU) / manual grey; skull margin; largest component or all ≥ 0.5 mL |
@@ -138,3 +138,8 @@ Midline: one line for the whole stack. The interhemispheric line is found where 
 ### v0.5.0 – accuracy checks
 - OCR now reads the viewer image number on every kept frame (not just a few); misreads are removed (longest monotonic run), gaps interpolated, repeated images merged. Volume = sum(area × per-frame span), where a frame stands for half the image-number distance to each neighbour × slice thickness.
 - New **Accuracy checks** panel (also in the PDF): numbering read and monotonic, no image counted twice, share of images skipped over the haematoma, volume from even / odd / thirds of the frames (must agree), per-frame vs average spacing, haematoma not cut off at either end, no empty frame inside it, agreement with ABC/2, assumed pixel scale.
+
+### v0.5.1 – auto-detect by default
+- Default pipeline: extract slices → OCR the overlay automatically → segment. Thickness (series name or text), viewer image numbers on every frame, window, and (if printed) slice locations are used; only what is missing falls back to assumptions.
+- Interslice (centre-to-centre) distance = slice-location difference ÷ image-number difference when locations are printed; volume uses it, and a thickness-vs-spacing mismatch (gaps/overlap) is flagged.
+- If no thickness is printed but image numbers are read, thickness is **estimated** from anatomy (≈135 mm skull base to vertex ÷ images covered, snapped to a standard value) and clearly flagged as an estimate.

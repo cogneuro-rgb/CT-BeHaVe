@@ -223,6 +223,7 @@
       }
     } catch (e) { console.error(e); if (e.message === 'cancelled') status('Cancelled.'); else status('Could not read slices automatically: ' + e.message + '.\nUse “Manual” (scrub the video, tap Capture on each slice) or “Choose images”.', true); }
     progress(null, ''); if (S.frames.length) status(''); $('btnExtract').disabled = false; $('btnCancel').hidden = true; afterFrames();
+    if (S.frames.length >= 2 && gmode() === 'extract' && S.src.type !== 'live' && (await ocrAvailable())) { try { await runOcr(); } catch (e) { console.error(e); } }
   }
   async function extractImages() {
     const files = S.src.files;
@@ -329,11 +330,12 @@
     updateGeoInfo();
   }
   function frameNums() { const v = S.frames.map((f) => f.imgNo); return v.length >= 2 && v.every((x) => typeof x === 'number' && isFinite(x)) ? v : null; }
-  function spansNow() { const n = frameNums(); return S.useSpans && S.thickness && n ? B.spansFromImageNumbers(n, S.thickness) : null; }
+  function pitchNow() { return S.pitch || S.thickness || null; } // centre-to-centre distance of neighbouring images
+  function spansNow() { const n = frameNums(), pm = pitchNow(); return S.useSpans && pm && n ? B.spansFromImageNumbers(n, pm) : null; }
   function checksNow() {
     if (!S.meas || !S.seg) return [];
     const n = frameNums(), p = S.seg.p, g = S.geo.resolved || { src: {} };
-    return B.volumeChecks({ areasMm2: S.meas.areasMm2, nums: n, thickness: S.thickness || null, spacing: p.spacingMm, volMl: S.meas.volMl, abcMl: S.meas.abc ? S.meas.abc.volMl : null, imgInfo: S.imgInfo, pxAssumed: !!g.src.pxAssumed });
+    return B.volumeChecks({ areasMm2: S.meas.areasMm2, nums: n, thickness: S.thickness || null, pitch: S.pitch || null, thickSrc: S.thickSrc || null, pitchSrc: S.pitchSrc || null, spacing: p.spacingMm, volMl: S.meas.volMl, abcMl: S.meas.abc ? S.meas.abc.volMl : null, imgInfo: S.imgInfo, pxAssumed: !!g.src.pxAssumed });
   }
   function effSpacing() {
     const base = +$('gSpacing').value || 5, series = +$('gSeries').value;
@@ -368,7 +370,7 @@
     x.putImageData(im, 0, 0); return c;
   }
   function wordsOf(d) { if (d.words && d.words.length) return d.words; const out = []; (d.blocks || []).forEach((b) => (b.paragraphs || []).forEach((p) => (p.lines || []).forEach((l) => (l.words || []).forEach((x) => out.push(x))))); return out; }
-  async function readAllImageNumbers(w, items, picks) {
+  async function readAllImageNumbers(w, items, picks, framesRef) {
     // locate the image-number label on one of the OCR'd frames: word like "Im:22" / "m:22"
     let box = null, scale = 1;
     for (const it of items) {
@@ -384,15 +386,18 @@
     await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: 'Im:=0123456789' });
     try {
       for (let i = 0; i < S.frames.length; i++) {
-        $('geoInfo').textContent = `Reading image numbers… ${i + 1}/${S.frames.length}`;
+        if (S.frames !== framesRef) throw new Error('the slices changed while reading'); $('geoInfo').textContent = `Reading image numbers… ${i + 1}/${S.frames.length}`;
         const c = await frameCanvasForOcr(i), pad = Math.round((box.y1 - box.y0) * 0.5), x0 = Math.max(0, box.x0 - pad), y0 = Math.max(0, box.y0 - pad), cw = Math.min(c.width - x0, box.x1 - box.x0 + 3 * pad + 20), ch = Math.min(c.height - y0, box.y1 - box.y0 + 2 * pad);
         const cc = document.createElement('canvas'); cc.width = cw * 2; cc.height = ch * 2; const cx = cc.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, cc.width, cc.height); cx.drawImage(c, x0, y0, cw, ch, 0, 0, cw * 2, ch * 2);
         const r = await w.recognize(cc), m = /(\d{1,4})/.exec((r.data.text || '').trim()); raw[i] = m ? +m[1] : null;
       }
     } finally { await w.setParameters({ tessedit_pageseg_mode: '11', tessedit_char_whitelist: '' }); }
-    S.rawNos = raw; const cl = B.cleanImageNumbers(raw);
+    if (S.frames !== framesRef) return; S.rawNos = raw; const cl = B.cleanImageNumbers(raw);
     const gaps = cl.ok ? cl.nums.slice(1).map((v, i) => Math.abs(v - cl.nums[i])).sort((x, y) => x - y) : [], medGap = gaps.length ? gaps[gaps.length >> 1] : 0;
-    if (cl.ok && cl.dropped.length <= 0.3 * cl.read && medGap <= 25) { cl.nums.forEach((v, i) => (S.frames[i].imgNo = v)); S.imgInfo = { read: cl.read, dropped: cl.dropped.length, interpolated: cl.interpolated, merged: 0 }; S.useSpans = !!S.thickness;
+    if (cl.ok && cl.dropped.length <= 0.3 * cl.read && medGap <= 25) {
+      { const L = items.filter((it) => it.info.locMm != null && cl.nums[it.index] != null), pr = []; for (let x = 0; x < L.length; x++) for (let y = x + 1; y < L.length; y++) { const dn = Math.abs(cl.nums[L[y].index] - cl.nums[L[x].index]); if (dn >= 1) pr.push(Math.abs(L[y].info.locMm - L[x].info.locMm) / dn); }
+        pr.sort((p, q) => p - q); if (pr.length >= 3) { const md = pr[pr.length >> 1]; if (md > 0.2 && md < 12) { S.pitch = md; S.pitchSrc = 'slice locations ÷ image numbers'; } } }
+      cl.nums.forEach((v, i) => (S.frames[i].imgNo = v)); S.imgInfo = { read: cl.read, dropped: cl.dropped.length, interpolated: cl.interpolated, merged: 0 }; S.useSpans = !!(S.thickness || S.pitch);
       // frames that show the same viewer image are duplicates (noise or scroll blends split them): keep the sharpest of each run
       const keep = []; let i = 0;
       while (i < S.frames.length) { let j = i; while (j + 1 < S.frames.length && Math.abs(S.frames[j + 1].imgNo - S.frames[i].imgNo) < 0.5) j++; let best = i, bs = -1; for (let k = i; k <= j; k++) { const sh = B.frameSignature(S.frames[k].gray, S.W, S.H).sharp; if (sh > bs) { bs = sh; best = k; } } keep.push(best); i = j + 1; }
@@ -404,25 +409,29 @@
     if (S.src.type === 'live') { $('geoInfo').textContent = 'OCR needs a video file or images, not live capture.'; return; }
     $('btnOcr').disabled = true; $('geoInfo').textContent = 'Starting offline OCR…';
     try {
-      const w = await getOcr(), n = S.frames.length;
+      const w = await getOcr(), n = S.frames.length, framesRef = S.frames;
       const picks = [...new Set([0, 1, Math.floor(n / 2), Math.floor(n / 2) + 1, n - 2, n - 1, ...[1, 2, 3, 4, 5, 6, 7].map((k) => Math.round((k * (n - 1)) / 8))].filter((i) => i >= 0 && i < n))].sort((a, b) => a - b);
       const items = [];
       for (let k = 0; k < picks.length; k++) {
         $('geoInfo').textContent = `Reading overlay text… ${k + 1}/${picks.length}`;
-        const c = await frameCanvasForOcr(picks[k]), r = await w.recognize(c, {}, { text: true, blocks: true });
+        if (S.frames !== framesRef) throw new Error('the slices changed while reading'); const c = await frameCanvasForOcr(picks[k]), r = await w.recognize(c, {}, { text: true, blocks: true });
         items.push({ index: picks[k], text: r.data.text, words: wordsOf(r.data), info: B.parseOverlayText(r.data.text) });
       }
       const comb = B.combineOverlay(items); S.ocrInfo = { items, comb };
       // read the image number on EVERY kept frame (small crop around the label found above), then clean outliers
-      S.useSpans = false; S.imgInfo = null; S.thickness = comb.thicknessMm || null;
-      try { await readAllImageNumbers(w, items, picks); } catch (e) { console.error(e); }
+      S.useSpans = false; S.imgInfo = null; S.thickness = comb.thicknessMm || null; S.thickSrc = comb.thicknessMm ? 'overlay text' : null; S.pitch = null; S.pitchSrc = null;
+      try { if (S.frames !== framesRef) throw new Error('the slices changed while reading'); await readAllImageNumbers(w, items, picks, framesRef); } catch (e) { console.error(e); }
+      if (!S.thickness && !S.pitch && frameNums()) { // nothing printed on the image: infer from anatomy (skull base to vertex ≈ 135 mm)
+        const nn = frameNums(), imgs = Math.abs(nn[nn.length - 1] - nn[0]) + 1;
+        if (imgs >= 25) { const raw = 135 / imgs, STD = [0.5, 0.625, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 7, 8, 10]; S.thickness = STD.reduce((b, v) => (Math.abs(v - raw) < Math.abs(b - raw) ? v : b), STD[0]); S.thickSrc = `estimated: ~135 mm head height ÷ ${imgs} images = ${raw.toFixed(2)} mm, rounded to a standard thickness`; S.useSpans = true; }
+      }
       const found = [];
-      if (S.useSpans && S.thickness && frameNums()) { const sp = spansNow(), mean = sp.reduce((s, x) => s + x, 0) / sp.length; $('gSpacing').value = +mean.toFixed(2); $('gSeries').value = ''; found.push(`image numbers read on ${S.imgInfo.read}/${S.frames.length} frames × ${S.thickness} mm thickness → per-frame spacing ${fmt(Math.min(...sp), 1)}–${fmt(Math.max(...sp), 1)} mm (mean ${fmt(mean, 2)})`); S.geo.src.spacing = 'per-frame: viewer image numbers × thickness'; }
+      if (S.useSpans && pitchNow() && frameNums()) { const sp = spansNow(), mean = sp.reduce((s, x) => s + x, 0) / sp.length; $('gSpacing').value = +mean.toFixed(2); $('gSeries').value = ''; found.push(`${S.thickSrc && S.thickSrc.startsWith('estimated') ? 'thickness ~' + S.thickness + ' mm (' + S.thickSrc + ')' : S.thickness ? 'thickness ' + S.thickness + ' mm' : ''}${S.pitch ? ', interslice distance ' + fmt(S.pitch, 2) + ' mm (' + S.pitchSrc + ')' : ''}; image numbers read on ${S.imgInfo.read}/${S.frames.length} frames → per-frame spacing ${fmt(Math.min(...sp), 1)}–${fmt(Math.max(...sp), 1)} mm (mean ${fmt(mean, 2)})`); S.geo.src.spacing = S.thickSrc && S.thickSrc.startsWith('estimated') ? 'per-frame: image numbers × ESTIMATED thickness (' + S.thickness + ' mm)' : 'per-frame: viewer image numbers × ' + (S.pitch ? 'interslice distance' : 'thickness'); }
       else if (comb.spacingMm) { $('gSpacing').value = +comb.spacingMm.toFixed(2); $('gSeries').value = ''; found.push(comb.fromImages ? `spacing ${fmt(comb.spacingMm, 2)} mm (= ${comb.thicknessMm} mm thickness × ${fmt(comb.imgPerFrame, 2)} images per kept frame, from image numbers)` : `spacing ${fmt(comb.spacingMm, 2)} mm (from slice locations)`); S.geo.src.spacing = comb.fromImages ? 'overlay image numbers × thickness' : 'overlay slice locations'; }
       else if (comb.thicknessMm) { $('gSpacing').value = comb.thicknessMm; found.push(`thickness ${comb.thicknessMm} mm`); S.geo.src.spacing = 'overlay slice thickness (frames assumed contiguous)'; }
       if (comb.win && comb.win.W) { $('gW').value = comb.win.W; $('gL').value = comb.win.L; found.push(`window W${comb.win.W}/L${comb.win.L}`); S.geo.src.win = 'overlay text'; }
       S.ocrInfo.summary = found.length ? 'OCR found: ' + found.join(', ') : 'OCR found no thickness / location / window text — using the values below';
-    } catch (e) { console.error(e); S.ocrInfo = { summary: 'OCR unavailable: ' + e.message }; }
+    } catch (e) { if (!/slices changed/.test(e.message)) console.error(e); S.ocrInfo = { summary: /slices changed/.test(e.message) ? 'OCR skipped (the slices were changed meanwhile)' : 'OCR unavailable: ' + e.message }; }
     $('btnOcr').disabled = false; updateGeoInfo();
   }
 
@@ -450,7 +459,7 @@
     const mode = gmode(), warnings = [], src = {};
     const win = { W: +$('gW').value || 80, L: +$('gL').value || 40 };
     const spacingMm = effSpacing();
-    src.spacing = mode === 'assume' ? 'assumed 5 mm' : (S.geo.src.spacing || 'entered');
+    src.spacing = mode === 'assume' ? 'assumed 5 mm' : (S.geo.src.spacing || (mode === 'extract' ? 'default 5 mm - no thickness found in the overlay' : 'entered'));
     src.win = mode === 'assume' ? 'assumed W80/L40' : (S.geo.src.win || 'entered');
     let pxMm = null;
     const cropW = +$('gCropW').value;
@@ -817,7 +826,7 @@
     $('btnDefault').disabled = true;
     try {
             if (S.src.type === 'video') { setMode('auto'); $('dupAuto').checked = true; $('dupThr').disabled = true; $('fps').value = 30; $('fpsO').textContent = 30; S.fpsUser = false; S.nativeFps = null; }
-      document.querySelector('input[name=gmode][value=assume]').checked = true; applyGeoMode();
+      document.querySelector('input[name=gmode][value=extract]').checked = true; applyGeoMode();
       autoCrop(true); computeWork();
       if (S.src.type === 'live') { if (S.frames.length < 2) { toast('Capture at least 2 slices first.'); $('btnDefault').disabled = false; return; } }
       else await extract();

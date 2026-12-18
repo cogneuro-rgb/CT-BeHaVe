@@ -14,7 +14,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const B = { version: '0.5.0' };
+  const B = { version: '0.5.1' };
 
   /* ------------------------------------------------------------------ basics */
 
@@ -656,6 +656,12 @@
     }
     // 6. comparison with ABC/2 and scale
     if (ctx.abcMl && ctx.volMl) { const r = ctx.abcMl / ctx.volMl; add('abc', r < 0.5 || r > 1.5 ? 'warn' : 'ok', 'Agrees with ABC/2', `ABC/2 gives ${ctx.abcMl.toFixed(1)} mL, ${pct(r)} of the planimetric ${ctx.volMl.toFixed(1)} mL (ABC/2 typically runs 10-30 % lower for irregular clots).`); }
+    if (ctx.nums && (ctx.pitch || ctx.thickness)) {
+      const pm = ctx.pitch || ctx.thickness, imgs = Math.abs(Math.max(...ctx.nums) - Math.min(...ctx.nums)) + 1, ext = imgs * pm, est = ctx.thickSrc && /^estimated/.test(ctx.thickSrc);
+      if (est) add('thickness', 'warn', 'Slice thickness', `Not printed on the image, so inferred from anatomy (${ctx.thickSrc}); precision about ±20 %, and volume scales with it directly. Enter the real thickness if you know it.`);
+      else add('thickness', ext > 200 ? 'warn' : 'ok', 'Slice thickness plausible', ext > 200 ? `${imgs} images × ${pm.toFixed(2)} mm = ${Math.round(ext)} mm, longer than a head: the thickness or image numbers may have been misread.` : `${ctx.thickness ? ctx.thickness + ' mm thickness' : ''}${ctx.pitch ? (ctx.thickness ? ', ' : '') + 'interslice distance ' + ctx.pitch.toFixed(2) + ' mm' : ''}; ${imgs} images cover about ${Math.round(ext)} mm.`);
+      if (ctx.pitch && ctx.thickness && Math.abs(ctx.pitch - ctx.thickness) / ctx.thickness > 0.15) add('pitch', 'warn', 'Thickness vs interslice distance', `Thickness ${ctx.thickness} mm but centres are ${ctx.pitch.toFixed(2)} mm apart (${ctx.pitch > ctx.thickness ? 'gaps between slices' : 'overlapping slices'}); the volume uses the centre-to-centre distance.`);
+    }
     if (ctx.pxAssumed) add('scale', 'warn', 'Pixel scale', 'The pixel size comes from an assumed 130 mm intracranial width: volume scales with its square (about ±10–16 %). Use the ruler or enter the head width to remove this uncertainty.');
     return out;
   };
