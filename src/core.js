@@ -14,7 +14,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const B = { version: '0.5.5' };
+  const B = { version: '0.5.6' };
 
   /* ------------------------------------------------------------------ basics */
 
@@ -841,14 +841,24 @@
     return { x0: Math.max(0, x0 - mg) / w, y0: Math.max(0, y0 - mg) / h, x1: Math.min(w, x1 + mg) / w, y1: Math.min(h, y1 + mg) / h, found: true, n: boxes.length };
   };
 
+  /** Signed distance (px, positive inside) of a binary mask, two-pass chamfer 3-4. */
+  B.sdf = function (m, w, h) {
+    const INF = 1e9, dt = (inside) => { const d = new Float32Array(w * h); for (let i = 0; i < d.length; i++) d[i] = (m[i] ? 1 : 0) === inside ? INF : 0;
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x; let v = d[i]; if (x > 0) v = Math.min(v, d[i - 1] + 3); if (y > 0) { v = Math.min(v, d[i - w] + 3); if (x > 0) v = Math.min(v, d[i - w - 1] + 4); if (x < w - 1) v = Math.min(v, d[i - w + 1] + 4); } d[i] = v; }
+      for (let y = h - 1; y >= 0; y--) for (let x = w - 1; x >= 0; x--) { const i = y * w + x; let v = d[i]; if (x < w - 1) v = Math.min(v, d[i + 1] + 3); if (y < h - 1) { v = Math.min(v, d[i + w] + 3); if (x < w - 1) v = Math.min(v, d[i + w + 1] + 4); if (x > 0) v = Math.min(v, d[i + w - 1] + 4); } d[i] = v; }
+      return d; };
+    const din = dt(1), dout = dt(0), out = new Float32Array(w * h); for (let i = 0; i < out.length; i++) out[i] = m[i] ? din[i] / 3 : -dout[i] / 3; return out;
+  };
   /**
    * 3-D point cloud of the head for a visual check of slice thickness: boundary pixels of the intracranial mask of every usable frame
-   * (type 0) and of the haematoma (type 1), placed at their real z (cumulative spans, or uniform spacing). Coordinates in mm, centred.
-   * intraMasks[i] is a Uint8Array or null; hemaMasks[i] likewise (optional). Returns { pts: Float32Array [x,y,z,type]*n, n, dims:{wMm,apMm,hMm}, zs }.
+   * (type 0) and of the haematoma (type 1), at their real z in mm. Frame centres are zpos[i] when given (image number x pitch: the true
+   * position), else cumulative spans / uniform spacing. fillPitch > 0 adds type-2 points for images that were never captured, by
+   * shape interpolation (signed distance) between neighbouring captured frames: display only. Coordinates centred.
+   * Returns { pts: Float32Array [x,y,z,type]*n, n, dims:{wMm,apMm,hMm}, zs }.
    */
-  B.headCloud = function (intraMasks, hemaMasks, w, h, pxMm, spans, spacing, maxPts) {
-    maxPts = maxPts || 36000; const nF = intraMasks.length, zc = new Float64Array(nF);
-    let acc = 0; for (let i = 0; i < nF; i++) { const sp = spans && spans[i] > 0 ? spans[i] : spacing; zc[i] = acc + sp / 2; acc += sp; }
+  B.headCloud = function (intraMasks, hemaMasks, w, h, pxMm, spans, spacing, maxPts, zpos, fillPitch) {
+    maxPts = maxPts || 36000; const nF = intraMasks.length, zc = new Float64Array(nF), half = new Float64Array(nF);
+    let acc = 0; for (let i = 0; i < nF; i++) { const sp = spans && spans[i] > 0 ? spans[i] : spacing; half[i] = sp / 2; zc[i] = zpos && isFinite(zpos[i]) ? zpos[i] : acc + sp / 2; acc += sp; }
     const ring = (m) => { const e = B.erode(m, w, h, 1), out = []; for (let k = 0; k < m.length; k++) if (m[k] && !e[k]) out.push(k); return out; };
     const rings = intraMasks.map((m) => (m ? ring(m) : null)), hr = hemaMasks ? hemaMasks.map((m) => (m ? ring(m) : null)) : [];
     let tot = 0; rings.forEach((r) => { if (r) tot += r.length; });
@@ -856,10 +866,21 @@
     for (let i = 0; i < nF; i++) {
       const r = rings[i]; if (!r || !r.length) continue;
       for (let j = 0; j < r.length; j++) { const x = (r[j] % w) * pxMm, y = ((r[j] / w) | 0) * pxMm; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
-      const sp = spans && spans[i] > 0 ? spans[i] : spacing; if (zc[i] - sp / 2 < z0) z0 = zc[i] - sp / 2; if (zc[i] + sp / 2 > z1) z1 = zc[i] + sp / 2;
+      if (zc[i] - half[i] < z0) z0 = zc[i] - half[i]; if (zc[i] + half[i] > z1) z1 = zc[i] + half[i];
       for (let j = (i % step); j < r.length; j += step) pts.push((r[j] % w) * pxMm, ((r[j] / w) | 0) * pxMm, zc[i], 0);
     }
     if (x1 < x0) return { pts: new Float32Array(0), n: 0, dims: null, zs: zc };
+    if (fillPitch > 0) { // fill the images the video never showed, between two usable frames
+      const idx = []; for (let i = 0; i < nF; i++) if (intraMasks[i]) idx.push(i);
+      for (let q = 0; q + 1 < idx.length; q++) {
+        const A = idx[q], Bz = idx[q + 1], dz = zc[Bz] - zc[A]; if (dz < 1.6 * fillPitch) continue;
+        const sa = B.sdf(intraMasks[A], w, h), sb = B.sdf(intraMasks[Bz], w, h), n = Math.round(dz / fillPitch);
+        for (let k = 1; k < n; k++) {
+          const t = k / n, m = new Uint8Array(w * h); for (let i = 0; i < m.length; i++) m[i] = (1 - t) * sa[i] + t * sb[i] > 0 ? 1 : 0;
+          const r = ring(m), st = Math.max(1, Math.ceil(r.length / 260)); for (let j = 0; j < r.length; j += st) pts.push((r[j] % w) * pxMm, ((r[j] / w) | 0) * pxMm, zc[A] + t * dz, 2);
+        }
+      }
+    }
     const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, cz = (z0 + z1) / 2;
     for (let i = 0; i < nF; i++) { const r = hr[i]; if (!r) continue; for (let j = 0; j < r.length; j += Math.max(1, Math.ceil(r.length / 400))) pts.push((r[j] % w) * pxMm, ((r[j] / w) | 0) * pxMm, zc[i], 1); }
     const a = Float32Array.from(pts); for (let k = 0; k < a.length; k += 4) { a[k] -= cx; a[k + 1] -= cy; a[k + 2] -= cz; }

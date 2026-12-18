@@ -145,6 +145,13 @@ t('headCloud: ellipsoid stack gives right dimensions and shows squash when spaci
   assert.ok(c.n > 500 && Math.abs(c.dims.wMm - 2 * rx) < 4 && Math.abs(c.dims.apMm - 2 * ry) < 4 && Math.abs(c.dims.hMm - 2 * rz) < 4, JSON.stringify(c.dims));
   const c5 = B.headCloud(masks, null, W, H, 1, null, 5); assert.ok(Math.abs(c5.dims.hMm / c.dims.hMm - 2.5) < 0.1, 'height scales with spacing');
 });
+t('headCloud: zpos places frames at true positions and fillPitch interpolates skipped images', () => {
+  const W = 64, H = 64, disc = (r) => { const m = new Uint8Array(W * H); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if ((x - 32) ** 2 + (y - 32) ** 2 <= r * r) m[y * W + x] = 1; return m; };
+  const masks = [disc(10), disc(14), disc(20)], c = B.headCloud(masks, null, W, H, 1, [1, 3, 4], 2, 36000, [0, 1, 4], 1);
+  const zs = new Set(); for (let k = 0; k < c.pts.length; k += 4) if (c.pts[k + 3] === 0) zs.add(Math.round((c.pts[k + 2] - c.pts[2]) * 10) / 10);
+  assert.strictEqual(zs.size, 3, 'three captured levels'); let fill = 0; for (let k = 3; k < c.pts.length; k += 4) if (c.pts[k] === 2) fill++;
+  assert.ok(fill > 50, 'skipped images filled between 1 and 4: ' + fill); assert.ok(Math.abs(c.dims.hMm - 6.5) < 0.01, 'height from true positions ' + c.dims.hMm);
+});
 t('autoCropBox finds the CT image on a 16:9 screen', () => {
   const ph = makePhantom({ nSlices: 1 }), W = 320, H = 180, scr = new Uint8Array(W * H);
   const s = 150, ox = 130, oy = 15; // 150-px square placed right of centre

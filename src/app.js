@@ -753,7 +753,9 @@
     const key = [S.frames.length, (S.meas && S.meas.volMl) || 0, k, spansNow() ? 1 : 0, seg.p.pxMm].join('|'); if (H3.cloud && H3.key === key) return H3.cloud;
     const base = pitchNow() || +$('gSpacing').value || effSpacing(), scale = k / base, sp = spansNow(); // preview thickness k rescales the real per-frame spacing
     const intra = seg.intra.map((o) => (o && o.ok ? o.mask : null)), hema = S.masks.map((m, i) => (m && intra[i] && m.some((v) => v) ? m : null));
-    H3.cloud = B.headCloud(intra, hema, seg.w, seg.h, seg.p.pxMm, sp ? sp.map((x) => x * scale) : null, effSpacing() * scale, 36000); H3.key = key;
+    const nums = sp ? frameNums() : null, zpos = nums ? nums.map((n) => (n - nums[0]) * k) : null; // true position of each frame = image number x spacing (not cumulative spans)
+    H3.cloud = B.headCloud(intra, hema, seg.w, seg.h, seg.p.pxMm, sp ? sp.map((x) => x * scale) : null, effSpacing() * scale, 36000, zpos, zpos ? k : 0); H3.key = key;
+    H3.cov = nums ? (() => { const used = nums.filter((_, i) => intra[i]), all = nums.slice().sort((a, b) => a - b); let gmax = 0; for (let i = 1; i < all.length; i++) gmax = Math.max(gmax, all[i] - all[i - 1]); return { frames: nums.length, first: all[0], last: all[all.length - 1], gmax, used: used.length }; })() : null;
     return H3.cloud;
   }
   function renderHead3d() {
@@ -770,6 +772,7 @@
     const pts = cl.pts, zr = Math.max(1, d.hMm / 2);
     for (let pass = 0; pass < 2; pass++) for (let k = 0; k < pts.length; k += 4) {
       if ((pts[k + 3] === 1) !== (pass === 1)) continue;
+      if (pts[k + 3] === 2) { const q2 = proj(pts[k], pts[k + 1], pts[k + 2]); x.fillStyle = 'rgba(150,165,190,.35)'; x.fillRect(q2[0], q2[1], 1.3, 1.3); continue; }
       const q = proj(pts[k], pts[k + 1], pts[k + 2]), dep = Math.max(0, Math.min(1, 0.5 + q[2] / (2 * R)));
       if (pass === 0) { const g = Math.round(110 + 120 * dep), b = Math.round(150 + 90 * (0.5 + pts[k + 2] / (2 * zr) * 0.5)); x.fillStyle = `rgb(${g - 20},${g},${Math.min(255, b)})`; x.fillRect(q[0], q[1], 1.6, 1.6); }
       else { x.fillStyle = '#ff4d4d'; x.fillRect(q[0] - 1, q[1] - 1, 2.6, 2.6); }
@@ -781,7 +784,8 @@
     else if (ratio < 0.55) verdict = 'Flattened compared with a typical head: the slice thickness may be too small (or the series is incomplete).';
     else if (ratio > 0.98) verdict = 'Taller than a typical head: the slice thickness may be too large.';
     else verdict = 'Proportions are head-like (height/length ' + fmt(ratio, 2) + '; typical 0.6–0.9 for a whole cavity).';
-    $('h3dInfo').textContent = `Preview ${fmt(H3.t, 1)} mm${Math.abs(H3.t - cur) > 0.01 ? ' (report uses ' + fmt(cur, 2) + ' mm)' : ' = thickness used in the report'}. Intracranial cavity ${fmt(d.wMm / 10, 1)} × ${fmt(d.apMm / 10, 1)} × ${fmt(d.hMm / 10, 1)} cm. ${verdict} Anatomy varies about ±15 %, and slices above or below the cavity are not counted, so treat this as a sanity check, not a measurement.`;
+    const cv = H3.cov, covTxt = cv ? ` Video shows ${cv.frames} of images ${fmt(cv.first, 0)}–${fmt(cv.last, 0)} (${fmt((100 * cv.frames) / (cv.last - cv.first + 1), 0)} %); the viewer skipped up to ${fmt(cv.gmax - 1, 0)} image(s) in a row (about ${fmt((cv.gmax - 1) * H3.t, 0)} mm). Each captured slice is drawn at its true position; faint dots are the skipped images, filled by interpolation for display only.` : '';
+    $('h3dInfo').textContent = `Preview ${fmt(H3.t, 1)} mm${Math.abs(H3.t - cur) > 0.01 ? ' (report uses ' + fmt(cur, 2) + ' mm)' : ' = thickness used in the report'}. Intracranial cavity ${fmt(d.wMm / 10, 1)} × ${fmt(d.apMm / 10, 1)} × ${fmt(d.hMm / 10, 1)} cm. ${verdict} Anatomy varies about ±15 %, and slices above or below the cavity are not counted, so treat this as a sanity check, not a measurement.${covTxt}`;
   }
   function initHead3d() {
     const box = $('head3d'), c = $('h3dCanvas'); if (!box) return;
