@@ -123,3 +123,6 @@ unless your institution's policy allows it; the app does not store videos, but y
 
 ### v0.4.1 – duplicate slices from the camera
 A phone films the monitor at ~30 frames/s, so each CT slice appears in several frames (and in-between "blend" frames while scrolling). Frames are now grouped on an exposure-normalised 48×48 signature, compared with the **running mean of the current group** (camera noise averages out, slow drift doesn't split a pause). The sharpest frame of each group is kept, short blurred groups are dropped when they are much less sharp than their neighbours. The threshold is chosen automatically from the video's own difference histogram. Default sample rate is now 30/s. On a hand-held 7.6 s clip of an 81-image series it finds 83 distinct slices (15/s found only ~51). If you enter the number of images in the series, the app tells you when the number found is far off.
+
+### v0.4.2
+The camera frame rate is measured automatically from the video's frame timestamps (short muted playback) and used as the sample rate, capped so a long clip stays under 900 samples. Moving the sample-rate slider switches back to manual.

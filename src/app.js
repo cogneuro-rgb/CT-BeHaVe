@@ -50,6 +50,20 @@
    * Sample a video by letting it play (muted, 2×) and grabbing a frame whenever playback passes each target time.
    * Much more reliable on phones than frame-by-frame seeking (iOS/Android often never fire `seeked`).
    */
+  /** Camera frame rate of the loaded video, measured from the frame timestamps the browser reports during a short muted playback. */
+  async function detectFps(v) {
+    if (!('requestVideoFrameCallback' in v)) return null;
+    const ts = []; let stop = false;
+    const cb = (now, meta) => { if (typeof meta.mediaTime === 'number' && (!ts.length || meta.mediaTime > ts[ts.length - 1])) ts.push(meta.mediaTime); if (!stop && ts.length < 40) v.requestVideoFrameCallback(cb); };
+    const keep = { t: v.currentTime, m: v.muted, r: v.playbackRate };
+    try { v.muted = true; v.playbackRate = 1; v.currentTime = 0; v.requestVideoFrameCallback(cb); await v.play(); } catch (e) { return null; }
+    const t0 = performance.now(); while (ts.length < 40 && performance.now() - t0 < 2500 && !v.ended) await new Promise((r) => setTimeout(r, 50));
+    stop = true; v.pause(); try { v.currentTime = keep.t; v.muted = keep.m; v.playbackRate = keep.r; } catch (e) { /* ignore */ }
+    const d = []; for (let i = 1; i < ts.length; i++) d.push(ts[i] - ts[i - 1]); if (d.length < 5) return null;
+    d.sort((a, b) => a - b); const fps = 1 / d[Math.floor(d.length / 2)];
+    const std = [15, 24, 25, 30, 48, 50, 60]; const near = std.find((x) => Math.abs(fps - x) / x < 0.04);
+    return near || Math.round(fps);
+  }
   async function playSample(v, times, onSample, onProgress) {
     S.cancel = false; v.pause(); v.muted = true; v.playbackRate = v.duration > 60 ? 2 : 1; // normal speed unless the video is long: fewer skipped frames
     try { v.currentTime = 0; } catch (e) { /* ignore */ }
@@ -249,7 +263,10 @@
     return out;
   }
   async function extractAuto() {
-    const v = $('video'), fps = +$('fps').value, n = Math.min(900, Math.max(2, Math.floor(v.duration * fps)));
+    const v = $('video'); let fps = +$('fps').value;
+    if (!S.fpsUser) { if (!S.nativeFps) { status('Measuring the camera frame rate…'); S.nativeFps = await detectFps(v); } if (S.nativeFps) fps = Math.min(60, S.nativeFps); }
+    const n = Math.min(900, Math.max(2, Math.floor(v.duration * fps)));
+    fps = n / v.duration; $('fps').value = Math.round(Math.min(60, fps)); $('fpsO').textContent = Math.round(Math.min(60, fps)) + (S.nativeFps && !S.fpsUser ? ' (camera ' + S.nativeFps + ' fps, auto)' : '');
     const times = Array.from({ length: n }, (_, i) => ((i + 0.5) / n) * v.duration);
     const raw = await sampleVideo(times, 'Reading slices');
     const samples = raw.map((r) => { const f = B.frameSignature(r.gray, S.W, S.H); return { t: r.t, gray: r.gray, sig: f.sig, sharp: f.sharp }; });
@@ -737,7 +754,7 @@
     if (!S.src) return;
     $('btnDefault').disabled = true;
     try {
-            if (S.src.type === 'video') { setMode('auto'); $('dupAuto').checked = true; $('dupThr').disabled = true; $('fps').value = 30; $('fpsO').textContent = 30; }
+            if (S.src.type === 'video') { setMode('auto'); $('dupAuto').checked = true; $('dupThr').disabled = true; $('fps').value = 30; $('fpsO').textContent = 30; S.fpsUser = false; S.nativeFps = null; }
       document.querySelector('input[name=gmode][value=assume]').checked = true; applyGeoMode();
       autoCrop(true); computeWork();
       if (S.src.type === 'live') { if (S.frames.length < 2) { toast('Capture at least 2 slices first.'); $('btnDefault').disabled = false; return; } }
@@ -762,7 +779,7 @@
     $('btnGrab').onclick = () => { const v = $('video'); if (v.videoWidth) { S.preview = fullCanvas(v, v.videoWidth, v.videoHeight, 960); drawCrop(); autoCrop(true); } };
     document.querySelectorAll('input[name=slmode]').forEach((r) => (r.onchange = () => setMode(r.value)));
     $('dupAuto').onchange = () => ($('dupThr').disabled = $('dupAuto').checked); $('dupThr').disabled = true;
-    $('fps').oninput = () => ($('fpsO').textContent = $('fps').value); $('dupThr').oninput = () => ($('dupO').textContent = (+$('dupThr').value).toFixed(3));
+    $('fps').oninput = () => { S.fpsUser = true; $('fpsO').textContent = $('fps').value; }; $('dupThr').oninput = () => ($('dupO').textContent = (+$('dupThr').value).toFixed(3));
     $('btnExtract').onclick = extract; $('btnCancel').onclick = () => { S.cancel = true; }; $('btnCapture').onclick = captureCurrent;
     $('btnClearFrames').onclick = () => { S.frames = []; renderStrip(); resetResults(); };
     document.querySelectorAll('input[name=gmode]').forEach((r) => (r.onchange = applyGeoMode));
