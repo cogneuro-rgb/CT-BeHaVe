@@ -29,6 +29,8 @@ with sync_playwright() as p:
     page.set_input_files('#inVideo', vid)
     page.wait_for_function("!document.getElementById('btnDefault').disabled", timeout=20000)
     check('video accepted', 'scroll.webm' in page.inner_text('#srcInfo'), page.inner_text('#srcInfo'))
+    try: page.wait_for_function("(()=>{const c=window.__BEHAVE__.crop;return c.x0>0.01||c.y1<0.99})()", timeout=15000)
+    except Exception: pass
     crop = page.evaluate('window.__BEHAVE__.crop')
     check('auto-crop found the CT image', 0.2 < crop['x0'] < 0.4 and 0.65 < crop['x1'] < 0.85 and crop['y1'] - crop['y0'] < 1.0, crop)
     t0 = time.time(); page.click('#btnDefault'); page.wait_for_selector('#result .big', timeout=120000)

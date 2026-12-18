@@ -14,7 +14,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const B = { version: '0.5.2' };
+  const B = { version: '0.5.3' };
 
   /* ------------------------------------------------------------------ basics */
 
@@ -795,6 +795,38 @@
    * Find the CT image inside a screen recording: the bounding box of the largest bright (bone) component,
    * padded and squared. gray is w*h; returns normalised {x0,y0,x1,y1}.
    */
+  /**
+   * Bounding box of the head (bright skull components) in one frame: union of every bright component that is at least 20 % the size of the
+   * largest (a skull on a phone-filmed monitor often breaks into several pieces), ignoring tiny text and full-frame glare. null if none.
+   */
+  B.headBox = function (gray, w, h) {
+    const g = B.blur(gray, w, h, 1), sorted = Float32Array.from(g).sort(); let thr = 235;
+    const cnt = (t) => { let c = 0; for (let i = 0; i < g.length; i++) if (g[i] >= t) c++; return c; };
+    if (cnt(thr) < 0.002 * g.length) thr = Math.max(120, sorted[Math.floor(0.992 * sorted.length)]);
+    const m = new Uint8Array(g.length); for (let i = 0; i < g.length; i++) m[i] = g[i] >= thr ? 1 : 0;
+    const L = B.labelVolume(m, w, h, 1); if (!L.count) return null;
+    let big = 1; for (let i = 2; i <= L.count; i++) if (L.sizes[i] > L.sizes[big]) big = i;
+    const keep = new Uint8Array(L.count + 1); for (let i = 1; i <= L.count; i++) if (L.sizes[i] >= 0.2 * L.sizes[big]) keep[i] = 1;
+    let x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (let i = 0; i < g.length; i++) if (keep[L.labels[i]]) { const x = i % w, y = (i / w) | 0; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    const bw = x1 - x0 + 1, bh = y1 - y0 + 1, area = (bw * bh) / (w * h), asp = bw / bh;
+    if (area < 0.04 || area > 0.97 || asp < 0.55 || asp > 1.8) return null;
+    return { x0, y0, x1: x1 + 1, y1: y1 + 1, w, h };
+  };
+  /** Crop box from several frames spread through the video: robust union (10th/90th percentile of the per-frame head boxes) + margin, square. */
+  B.autoCropMulti = function (grays, w, h) {
+    const boxes = grays.map((g) => B.headBox(g, w, h)).filter(Boolean), full = { x0: 0, y0: 0, x1: 1, y1: 1, found: false, n: boxes.length };
+    if (!boxes.length) return full;
+    const q = (arr, p) => { const a = arr.slice().sort((x, y) => x - y); return a[Math.min(a.length - 1, Math.max(0, Math.round(p * (a.length - 1))))]; };
+    const lo = boxes.length >= 4 ? 0.1 : 0, hi = boxes.length >= 4 ? 0.9 : 1;
+    const x0 = q(boxes.map((b) => b.x0), lo), y0 = q(boxes.map((b) => b.y0), lo), x1 = q(boxes.map((b) => b.x1), hi), y1 = q(boxes.map((b) => b.y1), hi);
+    const side = Math.max(x1 - x0, y1 - y0) * 1.2, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    let a0 = cx - side / 2, b0 = cy - side / 2, a1 = cx + side / 2, b1 = cy + side / 2;
+    if (a0 < 0) { a1 -= a0; a0 = 0; } if (b0 < 0) { b1 -= b0; b0 = 0; }
+    if (a1 > w) { a0 -= a1 - w; a1 = w; } if (b1 > h) { b0 -= b1 - h; b1 = h; }
+    return { x0: Math.max(0, a0) / w, y0: Math.max(0, b0) / h, x1: Math.min(w, a1) / w, y1: Math.min(h, b1) / h, found: true, n: boxes.length };
+  };
+
   B.autoCropBox = function (gray, w, h) {
     const g = B.blur(gray, w, h, 1);
     const sorted = Float32Array.from(g).sort(); let thr = 235;

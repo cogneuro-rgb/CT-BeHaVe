@@ -147,6 +147,7 @@
     const v = $('video'); v.controls = true; if (v.srcObject) v.srcObject = null; $('liveRow').hidden = true;
   }
   function afterSource(keepFrames) {
+    S.thickness = S.pitch = S.thickSrc = S.pitchSrc = null; S.useSpans = false; S.imgInfo = null; // new recording: forget the previous one's geometry
     if (!keepFrames) { S.frames = []; resetResults(); }
     unlock('s2'); $('btnDefault').disabled = false;
     S.crop = { x0: 0, y0: 0, x1: 1, y1: 1 };
@@ -187,15 +188,39 @@
     const end = () => { d = null; }; frame.addEventListener('pointerup', end); frame.addEventListener('pointercancel', end);
   }
   function syncSliders() { $('cropL').value = S.crop.x0 * 100; $('cropR').value = S.crop.x1 * 100; $('cropT').value = S.crop.y0 * 100; $('cropB').value = S.crop.y1 * 100; }
-  function autoCrop(silent) {
+  /** Locate the head by looking at several frames spread through the video (or several images), not just one: robust to blur, glare and skull-base slices. */
+  async function cropSamples() {
+    const grab = (el, sw, sh) => { const k = Math.min(1, 320 / sw), c = document.createElement('canvas'); c.width = Math.round(sw * k); c.height = Math.round(sh * k); const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(el, 0, 0, c.width, c.height); return { w: c.width, h: c.height, g: B.rgbaToGray(x.getImageData(0, 0, c.width, c.height).data, c.width * c.height) }; };
+    const out = [];
+    if (S.src && S.src.type === 'video') {
+      const v = $('video'), t0 = v.currentTime, wasPaused = v.paused; v.pause();
+      try { for (const f of [0.06, 0.15, 0.25, 0.35, 0.45, 0.55, 0.65, 0.75, 0.85, 0.94]) { await seek(v, v.duration * f); await sleep(40); out.push(grab(v, v.videoWidth, v.videoHeight)); } } catch (e) { console.warn('crop sampling', e); }
+      try { await seek(v, t0); } catch (e) { /* ignore */ } if (!wasPaused) v.play().catch(() => {});
+    } else if (S.src && S.src.type === 'images' && S.src.files.length > 1) {
+      const n = S.src.files.length, ids = [...new Set(Array.from({ length: Math.min(8, n) }, (_, k) => Math.round((k * (n - 1)) / Math.max(1, Math.min(8, n) - 1))))];
+      for (const i of ids) { try { const bm = await createImageBitmap(S.src.files[i]); out.push(grab(bm, bm.width, bm.height)); bm.close(); } catch (e) { /* ignore */ } }
+    }
+    return out;
+  }
+  async function autoCrop(silent) {
     const p = S.preview; if (!p) return;
-    const k = Math.min(1, 320 / p.width), c = document.createElement('canvas'); c.width = Math.round(p.width * k); c.height = Math.round(p.height * k);
-    const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(p, 0, 0, c.width, c.height);
-    const g = B.rgbaToGray(x.getImageData(0, 0, c.width, c.height).data, c.width * c.height);
-    const box = B.autoCropBox(g, c.width, c.height);
-    S.crop = { x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1 };
-    syncSliders(); drawCrop();
-    if (!silent) toast(box.found ? 'CT image located — adjust the sliders if needed.' : 'Could not find the skull automatically; using the full frame.');
+    if (S.cropBusy) return S.cropBusy;
+    S.cropBusy = (async () => {
+      let box = null;
+      try {
+        const smp = (await cropSamples()).filter((s, _, arr) => s.w === arr[0].w && s.h === arr[0].h);
+        if (smp.length >= 3) box = B.autoCropMulti(smp.map((s) => s.g), smp[0].w, smp[0].h);
+      } catch (e) { console.warn(e); }
+      if (!box || !box.found) {
+        const k = Math.min(1, 320 / p.width), c = document.createElement('canvas'); c.width = Math.round(p.width * k); c.height = Math.round(p.height * k);
+        const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(p, 0, 0, c.width, c.height);
+        box = B.autoCropBox(B.rgbaToGray(x.getImageData(0, 0, c.width, c.height).data, c.width * c.height), c.width, c.height);
+      }
+      S.crop = { x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1 };
+      syncSliders(); drawCrop();
+      if (!silent) toast(box.found ? 'CT image located — adjust the sliders if needed.' : 'Could not find the skull automatically; using the full frame.');
+    })();
+    try { await S.cropBusy; } finally { S.cropBusy = null; }
   }
   function onCropSlider() {
     const L = +$('cropL').value / 100, R = +$('cropR').value / 100, T = +$('cropT').value / 100, Bm = +$('cropB').value / 100;
@@ -339,6 +364,7 @@
     return B.volumeChecks({ areasMm2: S.meas.areasMm2, nums: n, thickness: S.thickness || null, pitch: S.pitch || null, thickSrc: S.thickSrc || null, pitchSrc: S.pitchSrc || null, spacing: p.spacingMm, volMl: S.meas.volMl, abcMl: S.meas.abc ? S.meas.abc.volMl : null, imgInfo: S.imgInfo, pxAssumed: !!g.src.pxAssumed });
   }
   function effSpacing() {
+    const sp0 = spansNow(); if (sp0) return sp0.reduce((s, x) => s + x, 0) / sp0.length;
     const base = +$('gSpacing').value || 5, series = +$('gSeries').value;
     return series > 0 && S.frames.length ? base * (series / S.frames.length) : base;
   }
@@ -398,7 +424,7 @@
     const gaps = cl.ok ? cl.nums.slice(1).map((v, i) => Math.abs(v - cl.nums[i])).sort((x, y) => x - y) : [], medGap = gaps.length ? gaps[gaps.length >> 1] : 0;
     if (cl.ok && cl.dropped.length <= 0.3 * cl.read && medGap <= 25) {
       { const L = items.filter((it) => it.info.locMm != null && cl.nums[it.index] != null), pr = []; for (let x = 0; x < L.length; x++) for (let y = x + 1; y < L.length; y++) { const dn = Math.abs(cl.nums[L[y].index] - cl.nums[L[x].index]); if (dn >= 1) pr.push(Math.abs(L[y].info.locMm - L[x].info.locMm) / dn); }
-        pr.sort((p, q) => p - q); if (pr.length >= 3) { const md = pr[pr.length >> 1]; if (md > 0.2 && md < 12) { S.pitch = md; S.pitchSrc = 'slice locations ÷ image numbers'; } } }
+        pr.sort((p, q) => p - q); if (pr.length >= 3 && S.thickSrc !== 'entered by you') { const md = pr[pr.length >> 1]; if (md > 0.2 && md < 12) { S.pitch = md; S.pitchSrc = 'slice locations ÷ image numbers'; } } }
       cl.nums.forEach((v, i) => (S.frames[i].imgNo = v)); S.imgInfo = { read: cl.read, dropped: cl.dropped.length, interpolated: cl.interpolated, merged: 0 }; S.useSpans = !!(S.thickness || S.pitch);
       // frames that show the same viewer image are duplicates (noise or scroll blends split them): keep the sharpest of each run
       const keep = []; let i = 0;
@@ -421,14 +447,15 @@
       }
       const comb = B.combineOverlay(items); S.ocrInfo = { items, comb };
       // read the image number on EVERY kept frame (small crop around the label found above), then clean outliers
-      S.useSpans = false; S.imgInfo = null; S.thickness = comb.thicknessMm || null; S.thickSrc = comb.thicknessMm ? 'overlay text' : null; S.pitch = null; S.pitchSrc = null;
+      const mine = S.thickSrc === 'entered by you' ? S.thickness : null; // a thickness typed by the user survives re-running OCR on the same recording
+      S.useSpans = false; S.imgInfo = null; S.thickness = mine || comb.thicknessMm || null; S.thickSrc = mine ? 'entered by you' : comb.thicknessMm ? 'overlay text' : null; S.pitch = null; S.pitchSrc = null;
       try { if (S.frames !== framesRef) throw new Error('the slices changed while reading'); await readAllImageNumbers(w, items, picks, framesRef); } catch (e) { console.error(e); }
       if (!S.thickness && !S.pitch && frameNums()) { // nothing printed on the image: infer from anatomy (skull base to vertex ≈ 135 mm)
         const nn = frameNums(), imgs = Math.abs(nn[nn.length - 1] - nn[0]) + 1;
         if (imgs >= 25) { const raw = 135 / imgs, STD = [0.5, 0.625, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 7, 8, 10]; S.thickness = STD.reduce((b, v) => (Math.abs(v - raw) < Math.abs(b - raw) ? v : b), STD[0]); S.thickSrc = `estimated: ~135 mm head height ÷ ${imgs} images = ${raw.toFixed(2)} mm, rounded to a standard thickness`; S.useSpans = true; }
       }
       const found = [];
-      if (S.useSpans && pitchNow() && frameNums()) { const sp = spansNow(), mean = sp.reduce((s, x) => s + x, 0) / sp.length; $('gSpacing').value = +mean.toFixed(2); $('gSeries').value = ''; found.push(`${S.thickSrc && S.thickSrc.startsWith('estimated') ? 'thickness ~' + S.thickness + ' mm (' + S.thickSrc + ')' : S.thickness ? 'thickness ' + S.thickness + ' mm' : ''}${S.pitch ? ', interslice distance ' + fmt(S.pitch, 2) + ' mm (' + S.pitchSrc + ')' : ''}; image numbers read on ${S.imgInfo.read}/${S.frames.length} frames → per-frame spacing ${fmt(Math.min(...sp), 1)}–${fmt(Math.max(...sp), 1)} mm (mean ${fmt(mean, 2)})`); S.geo.src.spacing = S.thickSrc && S.thickSrc.startsWith('estimated') ? 'per-frame: image numbers × ESTIMATED thickness (' + S.thickness + ' mm)' : 'per-frame: viewer image numbers × ' + (S.pitch ? 'interslice distance' : 'thickness'); }
+      if (S.useSpans && pitchNow() && frameNums()) { const sp = spansNow(), mean = sp.reduce((s, x) => s + x, 0) / sp.length; $('gSpacing').value = +pitchNow().toFixed(2); $('gSeries').value = ''; found.push(`${S.thickSrc && S.thickSrc.startsWith('estimated') ? 'thickness ~' + S.thickness + ' mm (' + S.thickSrc + ')' : S.thickness ? 'thickness ' + S.thickness + ' mm' : ''}${S.pitch ? ', interslice distance ' + fmt(S.pitch, 2) + ' mm (' + S.pitchSrc + ')' : ''}; image numbers read on ${S.imgInfo.read}/${S.frames.length} frames → per-frame spacing ${fmt(Math.min(...sp), 1)}–${fmt(Math.max(...sp), 1)} mm (mean ${fmt(mean, 2)})`); S.geo.src.spacing = S.thickSrc && S.thickSrc.startsWith('estimated') ? 'per-frame: image numbers × ESTIMATED thickness (' + S.thickness + ' mm)' : 'per-frame: viewer image numbers × ' + (S.pitch ? 'interslice distance' : 'thickness'); }
       else if (comb.spacingMm) { $('gSpacing').value = +comb.spacingMm.toFixed(2); $('gSeries').value = ''; found.push(comb.fromImages ? `spacing ${fmt(comb.spacingMm, 2)} mm (= ${comb.thicknessMm} mm thickness × ${fmt(comb.imgPerFrame, 2)} images per kept frame, from image numbers)` : `spacing ${fmt(comb.spacingMm, 2)} mm (from slice locations)`); S.geo.src.spacing = comb.fromImages ? 'overlay image numbers × thickness' : 'overlay slice locations'; }
       else if (comb.thicknessMm) { $('gSpacing').value = comb.thicknessMm; found.push(`thickness ${comb.thicknessMm} mm`); S.geo.src.spacing = 'overlay slice thickness (frames assumed contiguous)'; }
       if (comb.win && comb.win.W) { $('gW').value = comb.win.W; $('gL').value = comb.win.L; found.push(`window W${comb.win.W}/L${comb.win.L}`); S.geo.src.win = 'overlay text'; }
@@ -847,7 +874,7 @@
     try {
             if (S.src.type === 'video') { setMode('auto'); $('dupAuto').checked = true; $('dupThr').disabled = true; $('fps').value = 30; $('fpsO').textContent = 30; S.fpsUser = false; S.nativeFps = null; }
       document.querySelector('input[name=gmode][value=extract]').checked = true; applyGeoMode();
-      autoCrop(true); computeWork();
+      await autoCrop(true); computeWork();
       if (S.src.type === 'live') { if (S.frames.length < 2) { toast('Capture at least 2 slices first.'); $('btnDefault').disabled = false; return; } }
       else await extract();
       if (S.frames.length >= 2) { await segment(); $('s5').scrollIntoView({ behavior: 'smooth' }); }
@@ -869,7 +896,14 @@
     $('btnFullCrop').onclick = () => { S.crop = { x0: 0, y0: 0, x1: 1, y1: 1 }; syncSliders(); drawCrop(); };
     $('btnGrab').onclick = () => { const v = $('video'); if (v.videoWidth) { S.preview = fullCanvas(v, v.videoWidth, v.videoHeight, 960); drawCrop(); autoCrop(true); } };
     document.querySelectorAll('input[name=slmode]').forEach((r) => (r.onchange = () => setMode(r.value)));
-    $('gSpacing').addEventListener('input', () => { S.useSpans = false; });
+    $('gSpacing').addEventListener('input', () => {
+      const v = +$('gSpacing').value; if (!(v > 0)) return;
+      // the entered number is the slice thickness / centre-to-centre distance: it replaces whatever OCR or inference gave, and every report follows it
+      S.thickness = v; S.pitch = null; S.pitchSrc = null; S.thickSrc = 'entered by you'; S.useSpans = !!frameNums();
+      if (S.geo) S.geo.src.spacing = S.useSpans ? 'per-frame: viewer image numbers × thickness entered by you' : 'entered by you';
+      updateGeoInfo(); if (S.seg) update();
+    });
+    $('gSeries').addEventListener('input', () => { updateGeoInfo(); if (S.seg) update(); });
     $('dupAuto').onchange = () => ($('dupThr').disabled = $('dupAuto').checked); $('dupThr').disabled = true;
     $('fps').oninput = () => { S.fpsUser = true; $('fpsO').textContent = $('fps').value; }; $('dupThr').oninput = () => ($('dupO').textContent = (+$('dupThr').value).toFixed(3));
     $('btnExtract').onclick = extract; $('btnCancel').onclick = () => { S.cancel = true; }; $('btnCapture').onclick = captureCurrent;

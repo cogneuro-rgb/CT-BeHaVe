@@ -125,6 +125,13 @@ t('volumeChecks: stable clot passes; lopsided sampling and truncation are flagge
   const spiky = B.volumeChecks({ areasMm2: [0, 100, 900, 100, 900, 100, 900, 100, 0], nums: null, spacing: 2, volMl: 5 });
   assert.notStrictEqual(spiky.find((c) => c.id === 'subsample').status, 'ok');
 });
+t('autoCropMulti: portrait frame, skull partly broken, glare/UI frames ignored', () => {
+  const W = 180, H = 320, mk = (cx, cy, rx, ry, hole) => { const g = new Float32Array(W * H).fill(40); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const d = ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2; if (d <= 1 && d > 0.78) g[y * W + x] = 250; else if (d <= 0.78) g[y * W + x] = 110; } if (hole) for (let y = cy - 6; y < cy + 6; y++) for (let x = cx - ry; x < cx + ry; x++) if (x >= 0 && x < W) g[y * W + x] = 40; return g; };
+  const frames = [mk(90, 170, 60, 80), mk(92, 168, 66, 84), mk(88, 172, 64, 82, true), mk(90, 170, 40, 50), mk(90, 169, 62, 80)];
+  const glare = new Float32Array(W * H).fill(40); for (let y = 0; y < 30; y++) for (let x = 0; x < W; x++) glare[y * W + x] = 255; frames.push(glare);
+  const b = B.autoCropMulti(frames, W, H); assert.ok(b.found, 'found');
+  assert.ok(b.x0 * W <= 24 && b.x1 * W >= 156 && b.y0 * H <= 86 && b.y1 * H >= 254, JSON.stringify(b)); // whole skull (x 24-156, y 86-254) inside the box
+});
 t('autoCropBox finds the CT image on a 16:9 screen', () => {
   const ph = makePhantom({ nSlices: 1 }), W = 320, H = 180, scr = new Uint8Array(W * H);
   const s = 150, ox = 130, oy = 15; // 150-px square placed right of centre

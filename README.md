@@ -144,6 +144,10 @@ Midline: one line for the whole stack. The interhemispheric line is found where 
 - Interslice (centre-to-centre) distance = slice-location difference ÷ image-number difference when locations are printed; volume uses it, and a thickness-vs-spacing mismatch (gaps/overlap) is flagged.
 - If no thickness is printed but image numbers are read, thickness is **estimated** from anatomy (≈135 mm skull base to vertex ÷ images covered, snapped to a standard value) and clearly flagged as an estimate.
 
+### v0.5.3 – entered thickness honoured, steadier crop on vertical videos
+- A slice thickness you type now replaces the detected/estimated value everywhere (screen, PDF, CSV, summary) and keeps per-frame spacing from the viewer image numbers.
+- The green crop box is found from 10 frames spread through the video (not one), so portrait phone recordings no longer cut off the skull.
+
 ### v0.5.2 – tidier interface, detected geometry in every report
 - Front page: a short **How to use** card; steps 2 (extract) and 3 (spacing and pixel size) are collapsed with a one-line summary; **Auto-detect & go**, **Segment & review** and the **Result** stay visible; ICH score box collapsed.
 - The detected thickness, interslice distance, per-frame spacing range, image-number range and their sources now appear on screen, in the PDF (page 1 table, per-slice mL), in the CSV (span_mm, viewer_image_no, thickness_mm) and in the copied summary. If OCR finishes after segmentation the result refreshes.
