@@ -61,6 +61,8 @@ with sync_playwright() as p:
     page.click('#btnClearEdits'); page.wait_for_timeout(500); check('clear hand edits → original volume', abs(vol(page) - v0) < 0.01, vol(page))
     page.click('#editTools button[data-t=region]')
     # findings: midline shift (manual tap), IVH card, ICH score
+    page.evaluate("document.getElementById('head3d').open=true"); page.wait_for_timeout(600)
+    check('3D head view renders with dimensions', 'Intracranial cavity' in page.inner_text('#h3dInfo') and page.evaluate("(()=>{const c=document.getElementById('h3dCanvas').getContext('2d').getImageData(0,0,640,460).data;let n=0;for(let i=0;i<c.length;i+=4)if(c[i+3]&&c[i+2]>120)n++;return n>300})()"), page.inner_text('#h3dInfo')[:80])
     check('result lists midline-shift and IVH cards', 'Midline shift' in page.inner_text('#result') and 'Intraventricular' in page.inner_text('#result'))
     check('header logo loaded', page.evaluate("() => { const i = document.querySelector('.hlogo'); return i && i.naturalWidth > 100; }"))
     page.click('#editTools button[data-t=shift]'); page.evaluate("() => document.getElementById('view').scrollIntoView({block:'center'})"); page.wait_for_timeout(1200)

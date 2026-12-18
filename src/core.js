@@ -14,7 +14,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const B = { version: '0.5.4' };
+  const B = { version: '0.5.5' };
 
   /* ------------------------------------------------------------------ basics */
 
@@ -839,6 +839,31 @@
     const x0 = q(boxes.map((b) => b.x0), lo), y0 = q(boxes.map((b) => b.y0), lo), x1 = q(boxes.map((b) => b.x1), hi), y1 = q(boxes.map((b) => b.y1), hi);
     const mg = 0.14 * Math.max(x1 - x0, y1 - y0); // margin on every side (the old square x1.2 clipped wide/landscape heads)
     return { x0: Math.max(0, x0 - mg) / w, y0: Math.max(0, y0 - mg) / h, x1: Math.min(w, x1 + mg) / w, y1: Math.min(h, y1 + mg) / h, found: true, n: boxes.length };
+  };
+
+  /**
+   * 3-D point cloud of the head for a visual check of slice thickness: boundary pixels of the intracranial mask of every usable frame
+   * (type 0) and of the haematoma (type 1), placed at their real z (cumulative spans, or uniform spacing). Coordinates in mm, centred.
+   * intraMasks[i] is a Uint8Array or null; hemaMasks[i] likewise (optional). Returns { pts: Float32Array [x,y,z,type]*n, n, dims:{wMm,apMm,hMm}, zs }.
+   */
+  B.headCloud = function (intraMasks, hemaMasks, w, h, pxMm, spans, spacing, maxPts) {
+    maxPts = maxPts || 36000; const nF = intraMasks.length, zc = new Float64Array(nF);
+    let acc = 0; for (let i = 0; i < nF; i++) { const sp = spans && spans[i] > 0 ? spans[i] : spacing; zc[i] = acc + sp / 2; acc += sp; }
+    const ring = (m) => { const e = B.erode(m, w, h, 1), out = []; for (let k = 0; k < m.length; k++) if (m[k] && !e[k]) out.push(k); return out; };
+    const rings = intraMasks.map((m) => (m ? ring(m) : null)), hr = hemaMasks ? hemaMasks.map((m) => (m ? ring(m) : null)) : [];
+    let tot = 0; rings.forEach((r) => { if (r) tot += r.length; });
+    const step = Math.max(1, Math.ceil(tot / maxPts)), pts = []; let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9, z0 = 1e9, z1 = -1e9;
+    for (let i = 0; i < nF; i++) {
+      const r = rings[i]; if (!r || !r.length) continue;
+      for (let j = 0; j < r.length; j++) { const x = (r[j] % w) * pxMm, y = ((r[j] / w) | 0) * pxMm; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      const sp = spans && spans[i] > 0 ? spans[i] : spacing; if (zc[i] - sp / 2 < z0) z0 = zc[i] - sp / 2; if (zc[i] + sp / 2 > z1) z1 = zc[i] + sp / 2;
+      for (let j = (i % step); j < r.length; j += step) pts.push((r[j] % w) * pxMm, ((r[j] / w) | 0) * pxMm, zc[i], 0);
+    }
+    if (x1 < x0) return { pts: new Float32Array(0), n: 0, dims: null, zs: zc };
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, cz = (z0 + z1) / 2;
+    for (let i = 0; i < nF; i++) { const r = hr[i]; if (!r) continue; for (let j = 0; j < r.length; j += Math.max(1, Math.ceil(r.length / 400))) pts.push((r[j] % w) * pxMm, ((r[j] / w) | 0) * pxMm, zc[i], 1); }
+    const a = Float32Array.from(pts); for (let k = 0; k < a.length; k += 4) { a[k] -= cx; a[k + 1] -= cy; a[k + 2] -= cz; }
+    return { pts: a, n: a.length / 4, dims: { wMm: x1 - x0, apMm: y1 - y0, hMm: z1 - z0 }, zs: zc };
   };
 
   B.autoCropBox = function (gray, w, h) {

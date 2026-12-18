@@ -187,6 +187,16 @@
     <button class="btn" id="repLogoClear" type="button">Use default mark</button>
   </details>
   <div id="result"></div>
+  <details class="adv" id="head3d"><summary><b>3D head shape</b> — visual check of slice thickness</summary>
+    <p class="hint">The head is rebuilt from the skull outlines at the spacing used. A correct thickness gives a head-like shape that fits the grey reference outline (a typical adult cavity, about 14 × 17 × 13 cm); too small flattens it, too large stretches it. Drag sideways to rotate. Red = haematoma.</p>
+    <canvas id="h3dCanvas" width="640" height="460"></canvas>
+    <div class="row">
+      <button class="btn" data-h3="side" type="button">Side</button><button class="btn" data-h3="front" type="button">Front</button><button class="btn" data-h3="top" type="button">Top</button><button class="btn" data-h3="obl" type="button">Oblique</button>
+    </div>
+    <label>Preview thickness (mm, this picture only) <input type="range" id="h3dT" min="0.5" max="10" step="0.5" value="5"> <b id="h3dTv"></b></label>
+    <div class="row"><button class="btn" id="h3dUse" type="button">Use this thickness for the report</button><button class="btn" id="h3dReset" type="button">Back to current</button></div>
+    <div id="h3dInfo" class="hint"></div>
+  </details>
   <details class="adv" id="ichBox"><summary><b>ICH score</b> (Hemphill 2001) — enter age and GCS</summary>
     <div class="grid">
       <label>Age (years) <input type="number" id="ichAge" min="0" max="120" inputmode="numeric"></label>

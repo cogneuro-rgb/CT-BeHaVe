@@ -144,6 +144,9 @@ Midline: one line for the whole stack. The interhemispheric line is found where 
 - Interslice (centre-to-centre) distance = slice-location difference ÷ image-number difference when locations are printed; volume uses it, and a thickness-vs-spacing mismatch (gaps/overlap) is flagged.
 - If no thickness is printed but image numbers are read, thickness is **estimated** from anatomy (≈135 mm skull base to vertex ÷ images covered, snapped to a standard value) and clearly flagged as an estimate.
 
+### v0.5.5 – 3D head shape check for slice thickness
+- Step 5 has a "3D head shape" panel: the skull outlines of the kept slices are stacked at the spacing in use (haematoma in red) and drawn with a grey 14 × 17 × 13 cm reference outline. Drag to rotate; Side/Front/Top presets; a preview-thickness slider shows how the head squashes or stretches, with one button to adopt a value. It is a sanity check, not a measurement.
+
 ### v0.5.4 – thickness asked up front, crop works for landscape phone videos
 - Step 1 now has a "Slice thickness" box. A typed value overrides OCR/estimates for every recording until cleared; blank = auto-detect.
 - The green box finder was rebuilt: it tries several bone thresholds, ignores UI bars/text/glare, joins broken skull rings, searches 12 frames from a private copy of the video, and pads every side, so a small or landscape head is no longer clipped.

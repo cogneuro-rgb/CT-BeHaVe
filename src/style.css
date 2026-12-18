@@ -93,3 +93,4 @@ details.fold>summary::after{content:'▸';margin-left:auto;color:#789}details.fo
 details.fold .sum{font-size:.82em;color:#8aa;font-weight:400}
 details.fold.locked{opacity:.6;pointer-events:auto}details.fold.locked>*:not(summary){pointer-events:none}
 .thickrow{align-items:center;gap:.6rem}.thickrow label{display:flex;gap:.4rem;align-items:center;font-weight:600}.thickrow input{width:6.5rem}
+#h3dCanvas{width:100%;max-width:640px;height:auto;aspect-ratio:640/460;background:#0d1117;border-radius:8px;touch-action:pan-y;display:block;margin:.4rem 0}#head3d label{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}

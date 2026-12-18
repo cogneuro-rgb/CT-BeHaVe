@@ -535,7 +535,7 @@
   function update() {
     if (!S.seg) return;
     const p = S.seg.p; p.spacingMm = effSpacing(); if (S.geo && S.geo.resolved && S.geo.src.spacing) S.geo.resolved.src.spacing = S.geo.src.spacing; S.masks = B.selectionMasks(S.seg, S.sel); applyEdits(); S.meas = B.measure(S.masks, S.stack.w, S.stack.h, p.pxMm, p.spacingMm, spansNow());
-    renderViewer(); renderBars(); renderResult();
+    renderViewer(); renderBars(); renderResult(); renderHead3d();
     clearTimeout(update.t); update.t = setTimeout(() => { if (!S.seg) return; S.sens = hasEdits() ? null : B.sensitivity(S.stack, S.seg, S.sel, 5); if (S.sens && S.meas && S.meas.spans) { const uni = S.meas.areasMm2.reduce((s, x) => s + x, 0) * S.seg.p.spacingMm / 1000, f = uni ? S.meas.volMl / uni : 1; S.sens = { lo: S.sens.lo * f, hi: S.sens.hi * f }; } computeExtras(); renderResult(); renderIch(); renderViewer(); }, 450);
   }
 
@@ -744,6 +744,56 @@
     const bad = cs.filter((c) => c.status === 'warn' || c.status === 'fail').length;
     return `<details class="checks" ${bad ? 'open' : ''}><summary><b>Accuracy checks</b> — ${cs.filter((c) => c.status === 'ok').length} passed${bad ? `, <span class="cw">${bad} to look at</span>` : ''}</summary><ul>${cs.map((c) => `<li class="chk ${c.status}"><span>${CHK_ICON[c.status]}</span><div><b>${c.title}.</b> ${c.text}</div></li>`).join('')}</ul></details>`;
   }
+
+  /* ------------------------------------------------------------------- 3-D head shape (visual check of slice thickness) */
+  const H3 = { yaw: 0.6, pitch: 0.35, t: null, cloud: null, key: '' };
+  function h3Thickness() { return S.thickness || +$('gSpacing').value || effSpacing(); }
+  function h3Cloud(k) {
+    const seg = S.seg; if (!seg || !S.masks) return null;
+    const key = [S.frames.length, (S.meas && S.meas.volMl) || 0, k, spansNow() ? 1 : 0, seg.p.pxMm].join('|'); if (H3.cloud && H3.key === key) return H3.cloud;
+    const base = pitchNow() || +$('gSpacing').value || effSpacing(), scale = k / base, sp = spansNow(); // preview thickness k rescales the real per-frame spacing
+    const intra = seg.intra.map((o) => (o && o.ok ? o.mask : null)), hema = S.masks.map((m, i) => (m && intra[i] && m.some((v) => v) ? m : null));
+    H3.cloud = B.headCloud(intra, hema, seg.w, seg.h, seg.p.pxMm, sp ? sp.map((x) => x * scale) : null, effSpacing() * scale, 36000); H3.key = key;
+    return H3.cloud;
+  }
+  function renderHead3d() {
+    const box = $('head3d'); if (!box || !box.open || !S.seg) return;
+    const cur = h3Thickness(), sl = $('h3dT'); if (H3.t == null) H3.t = cur; sl.value = H3.t; $('h3dTv').textContent = fmt(H3.t, 1) + ' mm';
+    const cl = h3Cloud(H3.t), c = $('h3dCanvas'), x = c.getContext('2d'), W = c.width, Hh = c.height; x.clearRect(0, 0, W, Hh);
+    if (!cl || !cl.n) { $('h3dInfo').textContent = 'No skull outline available yet — run segmentation first.'; return; }
+    const d = cl.dims, R = Math.max(d.wMm, d.apMm, d.hMm, 175) / 2 * 1.12, sc = Math.min(W, Hh) / (2 * R);
+    const cy = Math.cos(H3.yaw), sy = Math.sin(H3.yaw), cp = Math.cos(H3.pitch), sp2 = Math.sin(H3.pitch);
+    const proj = (px, py, pz) => { const X = px * cy - py * sy, Y = px * sy + py * cy; return [W / 2 + X * sc, Hh / 2 - (pz * cp + Y * sp2) * sc, Y * cp - pz * sp2]; }; // z (scroll direction) is up at pitch 0
+    // ghost reference ellipsoid: three orthogonal rings, 140 x 170 x 130 mm
+    x.strokeStyle = 'rgba(160,170,185,.45)'; x.lineWidth = 1;
+    const ax = [70, 85, 65]; [[0, 1], [0, 2], [1, 2]].forEach(([i, j]) => { x.beginPath(); for (let a = 0; a <= 64; a++) { const t = (a / 64) * 2 * Math.PI, v = [0, 0, 0]; v[i] = ax[i] * Math.cos(t); v[j] = ax[j] * Math.sin(t); const q = proj(v[0], v[1], v[2]); if (a) x.lineTo(q[0], q[1]); else x.moveTo(q[0], q[1]); } x.stroke(); });
+    const pts = cl.pts, zr = Math.max(1, d.hMm / 2);
+    for (let pass = 0; pass < 2; pass++) for (let k = 0; k < pts.length; k += 4) {
+      if ((pts[k + 3] === 1) !== (pass === 1)) continue;
+      const q = proj(pts[k], pts[k + 1], pts[k + 2]), dep = Math.max(0, Math.min(1, 0.5 + q[2] / (2 * R)));
+      if (pass === 0) { const g = Math.round(110 + 120 * dep), b = Math.round(150 + 90 * (0.5 + pts[k + 2] / (2 * zr) * 0.5)); x.fillStyle = `rgb(${g - 20},${g},${Math.min(255, b)})`; x.fillRect(q[0], q[1], 1.6, 1.6); }
+      else { x.fillStyle = '#ff4d4d'; x.fillRect(q[0] - 1, q[1] - 1, 2.6, 2.6); }
+    }
+    x.fillStyle = '#9aa7b8'; x.font = '12px sans-serif'; x.fillText(`W ${fmt(d.wMm, 0)} × AP ${fmt(d.apMm, 0)} × H ${fmt(d.hMm, 0)} mm  (grey outline: 140 × 170 × 130)`, 8, Hh - 8);
+    const ratio = d.hMm / d.apMm, full = d.hMm >= 90;
+    let verdict;
+    if (!full) verdict = 'The series covers only part of the head (height under 9 cm), so the shape cannot be judged — judge the width-to-length shape of the slices instead.';
+    else if (ratio < 0.55) verdict = 'Flattened compared with a typical head: the slice thickness may be too small (or the series is incomplete).';
+    else if (ratio > 0.98) verdict = 'Taller than a typical head: the slice thickness may be too large.';
+    else verdict = 'Proportions are head-like (height/length ' + fmt(ratio, 2) + '; typical 0.6–0.9 for a whole cavity).';
+    $('h3dInfo').textContent = `Preview ${fmt(H3.t, 1)} mm${Math.abs(H3.t - cur) > 0.01 ? ' (report uses ' + fmt(cur, 2) + ' mm)' : ' = thickness used in the report'}. Intracranial cavity ${fmt(d.wMm / 10, 1)} × ${fmt(d.apMm / 10, 1)} × ${fmt(d.hMm / 10, 1)} cm. ${verdict} Anatomy varies about ±15 %, and slices above or below the cavity are not counted, so treat this as a sanity check, not a measurement.`;
+  }
+  function initHead3d() {
+    const box = $('head3d'), c = $('h3dCanvas'); if (!box) return;
+    box.addEventListener('toggle', () => { if (box.open) { H3.t = null; renderHead3d(); } });
+    $('h3dT').addEventListener('input', () => { H3.t = +$('h3dT').value; renderHead3d(); });
+    $('h3dReset').onclick = () => { H3.t = null; renderHead3d(); };
+    $('h3dUse').onclick = () => { if (H3.t > 0) { $('inThick').value = H3.t; $('inThick').dispatchEvent(new Event('input')); H3.t = null; renderHead3d(); } };
+    box.querySelectorAll('[data-h3]').forEach((b) => (b.onclick = () => { const m = { side: [Math.PI / 2, 0], front: [0, 0], top: [0, Math.PI / 2], obl: [0.6, 0.35] }[b.dataset.h3]; H3.yaw = m[0]; H3.pitch = m[1]; renderHead3d(); }));
+    let drag = null; c.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY, mouse: e.pointerType === 'mouse' }; c.setPointerCapture(e.pointerId); });
+    c.addEventListener('pointermove', (e) => { if (!drag) return; H3.yaw += (e.clientX - drag.x) * 0.01; if (drag.mouse) H3.pitch = Math.max(-1.5, Math.min(1.5, H3.pitch + (e.clientY - drag.y) * 0.01)); drag.x = e.clientX; drag.y = e.clientY; renderHead3d(); });
+    c.addEventListener('pointerup', () => (drag = null)); c.addEventListener('pointercancel', () => (drag = null));
+  }
   function renderResult() {
     const el = $('result'); if (!S.meas || !S.geo.resolved) return;
     const m = S.meas, p = S.seg.p, g = S.geo.resolved, abc = m.abc;
@@ -912,6 +962,7 @@
       if (S.geo) S.geo.src.spacing = S.useSpans ? 'per-frame: viewer image numbers × thickness entered by you' : 'entered by you';
       updateGeoInfo(); if (S.seg) update();
     });
+    initHead3d();
     $('inThick').addEventListener('input', () => {
       const v = +$('inThick').value;
       if (v > 0) { $('gSpacing').value = v; $('gSpacing').dispatchEvent(new Event('input')); }

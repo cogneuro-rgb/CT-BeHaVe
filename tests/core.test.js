@@ -138,6 +138,13 @@ t('autoCropMulti: small head in a landscape frame with a bright UI bar still get
   const b = B.autoCropMulti(frames, W, H); assert.ok(b.found, 'found');
   assert.ok(b.x0 * W <= 172 && b.x1 * W >= 234 && b.y0 * H <= 66 && b.y1 * H >= 134, JSON.stringify(b));
 });
+t('headCloud: ellipsoid stack gives right dimensions and shows squash when spacing is wrong', () => {
+  const W = 128, H = 128, rx = 35, ry = 45, rz = 30, mk = (z, sp) => { const f = 1 - (z / rz) ** 2; if (f <= 0) return null; const m = new Uint8Array(W * H); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (((x - 64) / (rx * Math.sqrt(f))) ** 2 + ((y - 64) / (ry * Math.sqrt(f))) ** 2 <= 1) m[y * W + x] = 1; return m; };
+  const sp = 2, zs = []; for (let z = -rz + 1; z < rz; z += sp) zs.push(z);
+  const masks = zs.map((z) => mk(z)), c = B.headCloud(masks, null, W, H, 1, null, sp);
+  assert.ok(c.n > 500 && Math.abs(c.dims.wMm - 2 * rx) < 4 && Math.abs(c.dims.apMm - 2 * ry) < 4 && Math.abs(c.dims.hMm - 2 * rz) < 4, JSON.stringify(c.dims));
+  const c5 = B.headCloud(masks, null, W, H, 1, null, 5); assert.ok(Math.abs(c5.dims.hMm / c.dims.hMm - 2.5) < 0.1, 'height scales with spacing');
+});
 t('autoCropBox finds the CT image on a 16:9 screen', () => {
   const ph = makePhantom({ nSlices: 1 }), W = 320, H = 180, scr = new Uint8Array(W * H);
   const s = 150, ox = 130, oy = 15; // 150-px square placed right of centre
