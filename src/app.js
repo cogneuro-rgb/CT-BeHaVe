@@ -387,11 +387,12 @@
         $('geoInfo').textContent = `Reading image numbers… ${i + 1}/${S.frames.length}`;
         const c = await frameCanvasForOcr(i), pad = Math.round((box.y1 - box.y0) * 0.5), x0 = Math.max(0, box.x0 - pad), y0 = Math.max(0, box.y0 - pad), cw = Math.min(c.width - x0, box.x1 - box.x0 + 3 * pad + 20), ch = Math.min(c.height - y0, box.y1 - box.y0 + 2 * pad);
         const cc = document.createElement('canvas'); cc.width = cw * 2; cc.height = ch * 2; const cx = cc.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, cc.width, cc.height); cx.drawImage(c, x0, y0, cw, ch, 0, 0, cw * 2, ch * 2);
-        const r = await w.recognize(cc), m = /(\d{1,4})\s*$/.exec((r.data.text || '').trim()); raw[i] = m ? +m[1] : null;
+        const r = await w.recognize(cc), m = /(\d{1,4})/.exec((r.data.text || '').trim()); raw[i] = m ? +m[1] : null;
       }
     } finally { await w.setParameters({ tessedit_pageseg_mode: '11', tessedit_char_whitelist: '' }); }
     S.rawNos = raw; const cl = B.cleanImageNumbers(raw);
-    if (cl.ok) { cl.nums.forEach((v, i) => (S.frames[i].imgNo = v)); S.imgInfo = { read: cl.read, dropped: cl.dropped.length, interpolated: cl.interpolated, merged: 0 }; S.useSpans = !!S.thickness;
+    const gaps = cl.ok ? cl.nums.slice(1).map((v, i) => Math.abs(v - cl.nums[i])).sort((x, y) => x - y) : [], medGap = gaps.length ? gaps[gaps.length >> 1] : 0;
+    if (cl.ok && cl.dropped.length <= 0.3 * cl.read && medGap <= 25) { cl.nums.forEach((v, i) => (S.frames[i].imgNo = v)); S.imgInfo = { read: cl.read, dropped: cl.dropped.length, interpolated: cl.interpolated, merged: 0 }; S.useSpans = !!S.thickness;
       // frames that show the same viewer image are duplicates (noise or scroll blends split them): keep the sharpest of each run
       const keep = []; let i = 0;
       while (i < S.frames.length) { let j = i; while (j + 1 < S.frames.length && Math.abs(S.frames[j + 1].imgNo - S.frames[i].imgNo) < 0.5) j++; let best = i, bs = -1; for (let k = i; k <= j; k++) { const sh = B.frameSignature(S.frames[k].gray, S.W, S.H).sharp; if (sh > bs) { bs = sh; best = k; } } keep.push(best); i = j + 1; }
