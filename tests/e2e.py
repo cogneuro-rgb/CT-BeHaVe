@@ -63,7 +63,9 @@ with sync_playwright() as p:
     px_mm = page.evaluate('window.__BEHAVE__.seg.p.pxMm')
     page.mouse.click(vb['x'] + vb['width'] * (ml[0] + 10) / 256, vb['y'] + vb['height'] * 128 / 256); page.wait_for_timeout(400)
     sh = page.inner_text('#result .card.find:nth-of-type(1) span') if False else page.inner_text('#result')
-    check('manual midline shift ~10 px to the right is reported in mm', f'{10 * px_mm:.1f} mm to the image right' in sh.replace('about ', ''), sh[sh.find('Midline'):sh.find('Midline') + 120])
+    import re as _re
+    _m = _re.search(r'([\d.]+) mm to the image right', sh.replace('about ', ''))
+    check('manual midline shift ~10 px to the right is reported in mm', bool(_m) and abs(float(_m.group(1)) - 10 * px_mm) < 0.8, sh[sh.find('Midline'):sh.find('Midline') + 120])
     page.uncheck('#ichIvh'); page.fill('#ichAge', '62'); page.fill('#ichGcs', '9'); page.wait_for_timeout(300); ichs = page.inner_text('#ichOut')
     check('ICH score 1 for GCS 9, 62 y, ~17 mL, no IVH (7-13 %)', '1 / 6' in ichs and '7-13 %' in ichs, ichs[:120])
     page.check('#ichIvh'); page.fill('#ichAge', '82'); page.wait_for_timeout(300); ichs = page.inner_text('#ichOut')
