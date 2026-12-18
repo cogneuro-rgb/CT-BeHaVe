@@ -88,6 +88,19 @@ t('autoDupThreshold: continuous scrolling falls back to 0.4', () => {
   const ph = makePhantom({ nSlices: 20 }); const sel = B.selectDistinct(ph.slices.map((g) => B.frameSignature(g, ph.w, ph.h)), { thr: 'auto' });
   assert.strictEqual(sel.thr, 0.4); assert.strictEqual(sel.length, 20);
 });
+t('selectDistinct(norm): noisy, exposure-flickering, variable-length pauses → one frame per slice', () => {
+  const ph = makePhantom({ nSlices: 20 }), P = require('./phantom.js'), samples = [];
+  const cam = (g, seed, gain) => { const r = P.rng(seed), o = new Uint8Array(g); for (let i = 0; i < o.length; i++) o[i] = Math.max(0, Math.min(255, o[i] * gain + (r() - 0.5) * 30)); return o; };
+  let seed = 1;
+  ph.slices.slice(0, 8).forEach((g, i) => { const reps = 2 + (i % 4); for (let k = 0; k < reps; k++) samples.push(B.frameSignature(cam(g, seed++, 0.92 + 0.16 * ((seed * 7) % 10) / 10), ph.w, ph.h)); });
+  const sel = B.selectDistinct(samples, { thr: 'auto', norm: true });
+  assert.strictEqual(sel.length, 8, `kept ${sel.length} of 8 at thr ${sel.thr.toFixed(3)}`);
+});
+t('selectDistinct(norm): slow drift inside one pause is not split (running-mean reference)', () => {
+  const ph = makePhantom({ nSlices: 3 }), g = ph.slices[1], samples = [];
+  for (let k = 0; k < 12; k++) { const o = new Uint8Array(g); for (let i = 0; i < o.length; i++) o[i] = Math.min(255, o[i] + k); samples.push(B.frameSignature(o, ph.w, ph.h)); }
+  assert.strictEqual(B.selectDistinct(samples, { thr: 0.05, norm: true }).length, 1);
+});
 t('autoCropBox finds the CT image on a 16:9 screen', () => {
   const ph = makePhantom({ nSlices: 1 }), W = 320, H = 180, scr = new Uint8Array(W * H);
   const s = 150, ox = 130, oy = 15; // 150-px square placed right of centre

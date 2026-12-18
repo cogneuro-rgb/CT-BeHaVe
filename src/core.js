@@ -14,7 +14,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const B = { version: '0.4.0' };
+  const B = { version: '0.4.1' };
 
   /* ------------------------------------------------------------------ basics */
 
@@ -626,19 +626,36 @@
     return Math.max(0.25, Math.min(6, Math.exp((lowMax + upMin) / 2)));
   };
 
+  /** Exposure-invariant signature: zero mean, unit variance (phone auto-exposure / moiré flicker cancels). */
+  B.normSig = function (sig) { let m = 0; for (let i = 0; i < sig.length; i++) m += sig[i]; m /= sig.length; let v = 0; for (let i = 0; i < sig.length; i++) v += (sig[i] - m) * (sig[i] - m); const sd = Math.sqrt(v / sig.length) || 1, o = new Float32Array(sig.length); for (let i = 0; i < sig.length; i++) o[i] = (sig[i] - m) / sd; return o; };
+  /** Auto threshold on normalised diffs: 2-means in log space; needs a real gap, else 0.05. */
+  B.autoDupThresholdNorm = function (ns) {
+    const d = []; for (let i = 1; i < ns.length; i++) { const v = B.meanAbsDiff(ns[i], ns[i - 1]); if (v > 1e-4) d.push(Math.log(v)); }
+    if (d.length < 10) return 0.05;
+    let a = Math.min(...d), b = Math.max(...d); const q = (p) => d.slice().sort((x, y) => x - y)[Math.floor(p * (d.length - 1))]; a = q(0.25); b = q(0.75);
+    for (let it = 0; it < 40; it++) { const mid = (a + b) / 2; let sa = 0, na = 0, sb = 0, nb = 0; for (const v of d) { if (v < mid) { sa += v; na++; } else { sb += v; nb++; } } if (!na || !nb) return 0.05; a = sa / na; b = sb / nb; }
+    if (Math.exp(b - a) < 3) return 0.05;
+    return Math.max(0.008, Math.min(0.3, Math.exp((a + b) / 2)));
+  };
   B.selectDistinct = function (samples, opts) {
     opts = opts || {};
-    const thr = opts.thr === 'auto' ? B.autoDupThreshold(samples) : opts.thr == null ? 0.4 : opts.thr, minSharp = opts.minSharpRatio == null ? 0.5 : opts.minSharpRatio, maxFrames = opts.maxFrames || 120;
-    const groups = []; let cur = null;
+    const norm = !!opts.norm, ns = norm ? samples.map((s) => B.normSig(s.sig)) : null;
+    const thr = opts.thr === 'auto' ? (norm ? B.autoDupThresholdNorm(ns) : B.autoDupThreshold(samples)) : opts.thr == null ? (norm ? 0.05 : 0.4) : opts.thr, minSharp = opts.minSharpRatio == null ? 0.5 : opts.minSharpRatio, maxFrames = opts.maxFrames || 120;
+    const groups = []; let cur = null, mean = null;
     samples.forEach((s, i) => {
-      const d = i ? B.meanAbsDiff(s.sig, samples[i - 1].sig) : Infinity;
-      if (d > thr) { cur = { best: i, size: 1 }; groups.push(cur); }
-      else { cur.size++; if (s.sharp > samples[cur.best].sharp) cur.best = i; }
+      let d;
+      if (norm) d = i ? B.meanAbsDiff(ns[i], mean) : Infinity; // against the running mean of the group: noise averages out, no chaining across slow drift
+      else d = i ? B.meanAbsDiff(s.sig, samples[i - 1].sig) : Infinity;
+      if (d > thr) { cur = { best: i, size: 1 }; groups.push(cur); if (norm) mean = Float32Array.from(ns[i]); }
+      else { cur.size++; if (s.sharp > samples[cur.best].sharp) cur.best = i; if (norm) for (let k = 0; k < mean.length; k++) mean[k] += (ns[i][k] - mean[k]) / cur.size; }
     });
     const sharps = groups.map((g) => samples[g.best].sharp).sort((a, b) => a - b);
     const med = sharps.length ? sharps[Math.min(sharps.length - 1, Math.floor(0.75 * sharps.length))] : 0; // 75th pct: blurred transition groups can outnumber sharp ones
-    let kept = groups.filter((g) => !(g.size <= 2 && samples[g.best].sharp < minSharp * med)).map((g) => g.best);
-    if (kept.length > maxFrames) { const step = kept.length / maxFrames; kept = Array.from({ length: maxFrames }, (_, i) => kept[Math.floor(i * step)]); }
+    // norm mode judges blur against the NEIGHBOURING groups (sharpness drifts along a series with anatomy/focus), classic mode against the global 75th percentile
+    const ref = (k) => { if (!norm) return med; const v = []; for (let j = Math.max(0, k - 3); j <= Math.min(groups.length - 1, k + 3); j++) if (j !== k) v.push(samples[groups[j].best].sharp); v.sort((x, y) => x - y); return v.length ? v[Math.floor(0.75 * (v.length - 1))] : med; };
+    let kept = groups.filter((g, k) => !(g.size <= 2 && samples[g.best].sharp < minSharp * ref(k))).map((g) => g.best);
+    kept.groups = groups.length; kept.sampled = samples.length;
+    if (kept.length > maxFrames) { const step = kept.length / maxFrames; const k2 = Array.from({ length: maxFrames }, (_, i) => kept[Math.floor(i * step)]); k2.groups = kept.groups; k2.sampled = kept.sampled; k2.capped = kept.length; kept = k2; }
     kept.thr = thr;
     return kept;
   };

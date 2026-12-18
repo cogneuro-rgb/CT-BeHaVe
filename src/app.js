@@ -254,10 +254,11 @@
     const raw = await sampleVideo(times, 'Reading slices');
     const samples = raw.map((r) => { const f = B.frameSignature(r.gray, S.W, S.H); return { t: r.t, gray: r.gray, sig: f.sig, sharp: f.sharp }; });
     status('Choosing distinct slices…');
-    const idx = B.selectDistinct(samples, { thr: $('dupAuto').checked ? 'auto' : +$('dupThr').value, maxFrames: 120 });
-    if ($('dupAuto').checked) { $('dupThr').value = Math.min(5, idx.thr).toFixed(1); $('dupO').textContent = idx.thr.toFixed(2); }
+    S._samples = samples.map((q) => ({ t: q.t, sig: q.sig, sharp: q.sharp }));
+    const idx = B.selectDistinct(samples, { thr: $('dupAuto').checked ? 'auto' : +$('dupThr').value, maxFrames: 300, norm: true });
+    if ($('dupAuto').checked) { $('dupThr').value = idx.thr.toFixed(3); $('dupO').textContent = idx.thr.toFixed(3); }
     S.frames = idx.map((i) => ({ t: samples[i].t, gray: samples[i].gray }));
-    S.autoStats = { sampled: samples.length, kept: idx.length, thr: idx.thr };
+    S.autoStats = { sampled: samples.length, groups: idx.groups, kept: idx.length, thr: idx.thr, capped: idx.capped || 0 };
     if (idx.length < 4) { S.frames = []; await extractDefault(); S.autoStats = null; toast('Too few distinct slices detected — fell back to evenly spaced frames.'); }
   }
   async function extractDefault() {
@@ -287,8 +288,9 @@
       x.onclick = (e) => { e.stopPropagation(); S.frames.splice(i, 1); S.seg = null; afterFrames(true); if (S.frames.length < 2) resetResults(); };
       d.append(c, b, x); el.appendChild(d);
     });
-    const a = S.autoStats && S.mode === 'auto' && S.src && S.src.type === 'video' ? ` (from ${S.autoStats.sampled} sampled frames)` : '';
-    $('stripInfo').textContent = S.frames.length ? `${S.frames.length} slices${a}. Tap × to drop a bad frame (blur, glare, wrong series). Each kept frame is treated as the next slice.` : '';
+    const a = S.autoStats && S.mode === 'auto' && S.src && S.src.type === 'video' ? ` (from ${S.autoStats.sampled} sampled frames, grouped into ${S.autoStats.groups} distinct images)` : '';
+    const ser = +$('gSeries').value, miss = ser && S.autoStats && S.mode === 'auto' && Math.abs(S.frames.length - ser) > 0.08 * ser ? ` You entered ${ser} images in the series but ${S.frames.length} were found: if far apart, adjust “Duplicate sensitivity” (lower = more slices) or the sample rate.` : '';
+    $('stripInfo').textContent = S.frames.length ? `${S.frames.length} slices${a}. Tap × to drop a bad frame (blur, glare, wrong series). Each kept frame is treated as the next slice.${miss}` : '';
   }
   function drawGray(canvas, gray, w, h) {
     const x = canvas.getContext('2d'), im = x.createImageData(w, h);
@@ -735,7 +737,7 @@
     if (!S.src) return;
     $('btnDefault').disabled = true;
     try {
-            if (S.src.type === 'video') { setMode('auto'); $('dupAuto').checked = true; $('dupThr').disabled = true; $('fps').value = 15; $('fpsO').textContent = 15; }
+            if (S.src.type === 'video') { setMode('auto'); $('dupAuto').checked = true; $('dupThr').disabled = true; $('fps').value = 30; $('fpsO').textContent = 30; }
       document.querySelector('input[name=gmode][value=assume]').checked = true; applyGeoMode();
       autoCrop(true); computeWork();
       if (S.src.type === 'live') { if (S.frames.length < 2) { toast('Capture at least 2 slices first.'); $('btnDefault').disabled = false; return; } }
@@ -760,7 +762,7 @@
     $('btnGrab').onclick = () => { const v = $('video'); if (v.videoWidth) { S.preview = fullCanvas(v, v.videoWidth, v.videoHeight, 960); drawCrop(); autoCrop(true); } };
     document.querySelectorAll('input[name=slmode]').forEach((r) => (r.onchange = () => setMode(r.value)));
     $('dupAuto').onchange = () => ($('dupThr').disabled = $('dupAuto').checked); $('dupThr').disabled = true;
-    $('fps').oninput = () => ($('fpsO').textContent = $('fps').value); $('dupThr').oninput = () => ($('dupO').textContent = (+$('dupThr').value).toFixed(1));
+    $('fps').oninput = () => ($('fpsO').textContent = $('fps').value); $('dupThr').oninput = () => ($('dupO').textContent = (+$('dupThr').value).toFixed(3));
     $('btnExtract').onclick = extract; $('btnCancel').onclick = () => { S.cancel = true; }; $('btnCapture').onclick = captureCurrent;
     $('btnClearFrames').onclick = () => { S.frames = []; renderStrip(); resetResults(); };
     document.querySelectorAll('input[name=gmode]').forEach((r) => (r.onchange = applyGeoMode));
