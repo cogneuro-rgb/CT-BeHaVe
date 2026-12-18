@@ -14,7 +14,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const B = { version: '0.4.3' };
+  const B = { version: '0.4.4' };
 
   /* ------------------------------------------------------------------ basics */
 
@@ -323,22 +323,46 @@
   };
   /** Signed horizontal distance (px, + = image right) of a point from the midline, measured perpendicular to the line. */
   /** Interhemispheric line found directly: best thin ridge (falx / fissure) along a straight line, searched over offset and tilt inside the cavity. conf = best ridge strength / 90th percentile of all candidates. */
-  B.falx = function(gray,mask,w,h,pxMm){
-  let y0=h,y1=-1,xl=w,xr=-1;for(let y=0;y<h;y++)for(let x=0;x<w;x++)if(mask[y*w+x]){if(y<y0)y0=y;if(y>y1)y1=y;if(x<xl)xl=x;if(x>xr)xr=x;}
-  if(y1-y0<20)return null;const H=y1-y0,W=xr-xl,cx=(xl+xr)/2;
-  const G=B.blur(gray,w,h,1.2),d=Math.max(2,Math.round(3/pxMm));
-  const at=(x,y)=>{const xi=Math.floor(x),f=x-xi,yi=Math.round(y);if(xi<0||xi+1>=w||yi<0||yi>=h)return NaN;return G[yi*w+xi]*(1-f)+G[yi*w+xi+1]*f;};
-  const ys=[];for(let y=Math.round(y0+0.12*H);y<=Math.round(y1-0.12*H);y+=2)ys.push(y);
-  const R=0.22*W,res=[];
-  for(let b=-0.3;b<=0.301;b+=0.02)for(let a0=cx-R;a0<=cx+R;a0+=1){
-    const ym=(y0+y1)/2,a=a0-b*ym;let s=0,n=0;
-    for(const y of ys){const x=a+b*y;if(!mask[y*w+Math.round(x)])continue;const c=at(x,y),l=at(x-d,y),r=at(x+d,y);if(isNaN(c+l+r))continue;s+=c-0.5*(l+r);n++;}
-    if(n>0.6*ys.length)res.push({a,b,s:s/n});}
-  if(!res.length)return null;
-  let best=res[0];for(const r of res)if(Math.abs(r.s)>Math.abs(best.s))best=r;
-  const sc=res.map(r=>Math.abs(r.s)).sort((p,q)=>p-q),med=sc[Math.floor(sc.length/2)],p90=sc[Math.floor(.9*sc.length)];
-  return {a:best.a,b:best.b,s:best.s,conf:Math.abs(best.s)/(p90+1e-6),y0,y1};
-};
+  B.falx = function (gray, mask, w, h, pxMm, opt) {
+    opt = opt || {};
+    let y0 = h, y1 = -1, xl = w, xr = -1;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (mask[y * w + x]) { if (y < y0) y0 = y; if (y > y1) y1 = y; if (x < xl) xl = x; if (x > xr) xr = x; }
+    if (y1 - y0 < 20) return null;
+    const H = y1 - y0, W = xr - xl, cx = (xl + xr) / 2, ym = h / 2; // lines are parameterised at the image's mid-row so slices are comparable
+    const G = B.blur(gray, w, h, 1.2), d = Math.max(2, Math.round(3 / pxMm));
+    const at = (x, y) => { const xi = Math.floor(x), f = x - xi, yi = Math.round(y); if (xi < 0 || xi + 1 >= w || yi < 0 || yi >= h) return NaN; return G[yi * w + xi] * (1 - f) + G[yi * w + xi + 1] * f; };
+    const ys = []; for (let y = Math.round(y0 + 0.12 * H); y <= Math.round(y1 - 0.12 * H); y += 2) ys.push(y);
+    const xc = opt.xc != null ? opt.xc : cx + (opt.bc || 0) * 0, R = opt.xTolMm ? opt.xTolMm / pxMm : 0.15 * W;
+    const bLo = opt.bc != null ? opt.bc - opt.bTol : -0.2, bHi = opt.bc != null ? opt.bc + opt.bTol : 0.2, step = opt.bc != null ? 0.01 : 0.02, res = [];
+    for (let b = bLo; b <= bHi + 1e-9; b += step) for (let a0 = xc - R; a0 <= xc + R; a0 += 1) {
+      const a = a0 - b * ym; let s = 0, n = 0;
+      for (const y of ys) { const x = a + b * y; if (!mask[y * w + Math.round(x)]) continue; const c = at(x, y), l = at(x - d, y), r = at(x + d, y); if (isNaN(c + l + r)) continue; s += c - 0.5 * (l + r); n++; }
+      if (n > 0.6 * ys.length) res.push({ a, b, s: s / n });
+    }
+    if (!res.length) return null;
+    let best = res[0]; for (const r of res) if (Math.abs(r.s) > Math.abs(best.s)) best = r;
+    const sc = res.map((r) => Math.abs(r.s)).sort((p, q) => p - q), p90 = sc[Math.floor(0.9 * sc.length)];
+    return { a: best.a, b: best.b, s: best.s, conf: Math.abs(best.s) / (p90 + 1e-6), y0, y1 };
+  };
+  /**
+   * One midline per slice of a stack. A CT stack is a rigid head: the interhemispheric line has (nearly) the same position and tilt on every
+   * slice, but is only clearly visible on some (vault levels). So: find it on every slice, take the consensus of the confident ones,
+   * then re-search each slice only within a small tolerance of that consensus (tilt ±0.04, ±8 mm). Slices with no ridge of their own
+   * get the consensus line. Returns [{a,b,y0,y1,conf,method:'falx'|'consensus'}|null].
+   */
+  B.falxStack = function (slices, masks, w, h, pxMm) {
+    const first = slices.map((g, z) => (masks[z] ? B.falx(g, masks[z], w, h, pxMm) : null)), ym = h / 2;
+    const good = first.filter((r) => r && r.conf >= 3), med = (a) => { a = a.slice().sort((p, q) => p - q); return a[a.length >> 1]; };
+    if (good.length < 2) return first.map((r) => (r && r.conf >= 2.5 ? Object.assign(r, { method: 'falx' }) : null));
+    const bc = med(good.map((r) => r.b)), xc = med(good.map((r) => r.a + r.b * ym)), strength = med(good.map((r) => Math.abs(r.s)));
+    return slices.map((g, z) => {
+      if (!masks[z]) return null;
+      let y0 = h, y1 = -1; for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (masks[z][y * w + x]) { if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      const r = B.falx(g, masks[z], w, h, pxMm, { bc, bTol: 0.04, xc, xTolMm: 8 });
+      if (r && Math.abs(r.s) >= 0.5 * strength && r.conf >= 2) return Object.assign(r, { method: 'falx' });
+      return { a: xc - bc * ym, b: bc, y0, y1, conf: 0, method: 'consensus' };
+    });
+  };
 
   B.distFromMidline = function (ml, x, y) { return (x - (ml.a + ml.b * y)) / Math.sqrt(1 + ml.b * ml.b); };
 

@@ -553,7 +553,12 @@
   function renderEditPreview() { const t = performance.now(); if (t - prevT < 40) return; prevT = t; S.masks = B.selectionMasks(S.seg, S.sel); applyEdits(); renderViewer(); }
 
   /* ---------- midline shift, IVH suggestion, ICH score ---------- */
-  function midlineOf(z) { if (!S.seg || !S.seg.intra[z].ok) return null; S._ml = S._ml || {}; if (S._ml[z] === undefined) { const sk = B.midline(S.seg.intra[z].mask, S.seg.w, S.seg.h); let fx = null; try { fx = B.falx(S.stack.slices[z], S.seg.intra[z].mask, S.seg.w, S.seg.h, S.seg.p.pxMm); } catch (e) { /* ignore */ } S._ml[z] = fx && fx.conf >= 2.5 ? Object.assign(fx, { method: 'falx' }) : sk ? Object.assign(sk, { method: 'skull' }) : null; } return S._ml[z]; }
+  function midlineOf(z) {
+    if (!S.seg || !S.seg.intra[z].ok) return null;
+    if (S._mlSeg !== S.seg) { S._mlSeg = S.seg; S._ml = {}; S._mlAll = null; try { S._mlAll = B.falxStack(S.stack.slices, S.seg.intra.map((i) => (i.ok ? i.mask : null)), S.seg.w, S.seg.h, S.seg.p.pxMm); } catch (e) { console.error(e); } }
+    if (S._ml[z] === undefined) { const sk = B.midline(S.seg.intra[z].mask, S.seg.w, S.seg.h), fx = S._mlAll && S._mlAll[z]; S._ml[z] = fx ? fx : sk ? Object.assign(sk, { method: 'skull' }) : null; }
+    return S._ml[z];
+  }
   function computeExtras() {
     if (!S.seg || !S.meas) return;
     S.ivh = B.ivhCandidates(S.seg, S.sel); S.autoShiftR = S.meas.nSlices ? B.autoShift(S.stack, S.seg, S.meas.areasPx) : null;

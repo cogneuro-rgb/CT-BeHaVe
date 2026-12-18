@@ -131,3 +131,6 @@ The camera frame rate is measured automatically from the video's frame timestamp
 - **Slice spacing from the viewer's image numbers**: OCR reads the "Im:NN" label and the series name ("BRAIN AXIAL 2MM"); effective spacing = thickness × images advanced per kept frame, so a fast scroll that skips images no longer under-counts the volume.
 - "Loading image…" placeholder frames are dropped (they split the haematoma in 3-D).
 - Midline: the interhemispheric line (falx/fissure) is now found directly as the strongest thin ridge; the skull-centre line is only a fallback.
+
+### v0.4.4
+Midline: one line for the whole stack. The interhemispheric line is found where it is clear (vault levels), the consensus position and tilt of the confident slices is taken (a CT stack is a rigid head), and each slice is only searched near it; skull-base slices with no visible falx now use the consensus line instead of a wrong ridge.
