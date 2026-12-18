@@ -132,14 +132,14 @@ with sync_playwright() as p:
     vC = vol(page); print(f'      30 images, assumed geometry: {vC:.2f} mL')
     check('image-stack input within 20 % of truth (assumed pixel size)', abs(vC - truth['truthSliceMl']) / truth['truthSliceMl'] < 0.20, f'{vC:.2f}')
     # manual capture
-    page.set_input_files('#inVideo', vid); page.wait_for_timeout(1500)
+    page.set_input_files('#inVideo', vid); page.wait_for_function("document.getElementById('srcInfo').textContent.includes('scroll.webm')", timeout=30000); page.wait_for_timeout(500); page.wait_for_function('!window.__BEHAVE__.cropBusy', timeout=30000)
     page.click('input[name=slmode][value=manual]'); page.click('#btnClearFrames')
     for t in [2.0, 3.0, 4.0]:
         page.evaluate(f"(async()=>{{const v=document.getElementById('video');v.currentTime={t};await new Promise(r=>v.addEventListener('seeked',r,{{once:true}}));}})()")
         page.click('#btnCapture')
-    check('manual capture adds frames', page.evaluate('window.__BEHAVE__.frames.length') == 3)
+    nf = page.evaluate('window.__BEHAVE__.frames.length'); check('manual capture adds frames', nf == 3, nf)
     # ---- Scenario D: draggable crop frame, scroll-friendly canvas, and the playback→seek fallback
-    page.set_input_files('#inVideo', vid); page.wait_for_function("document.getElementById('srcInfo').textContent.includes('scroll.webm')", timeout=20000); page.wait_for_timeout(800)
+    page.set_input_files('#inVideo', vid); page.wait_for_function("document.getElementById('srcInfo').textContent.includes('scroll.webm')", timeout=20000); page.wait_for_timeout(800); page.wait_for_function('!window.__BEHAVE__.cropBusy', timeout=30000)
     check('crop canvas does not block page scrolling (touch-action)', page.evaluate("getComputedStyle(document.getElementById('cropCanvas')).touchAction") != 'none')
     page.click('#btnFullCrop'); page.evaluate("document.getElementById('cropWrap').scrollIntoView({block:'center'})"); page.wait_for_timeout(200); wb = page.locator('#cropWrap').bounding_box(); before = page.evaluate('window.__BEHAVE__.crop')
     # drag bottom-right corner up-left, then drag the frame body

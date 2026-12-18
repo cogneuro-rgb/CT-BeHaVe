@@ -209,8 +209,8 @@
   }
   async function autoCrop(silent) {
     const p = S.preview; if (!p) return;
-    if (S.cropBusy) return S.cropBusy;
-    S.cropBusy = (async () => {
+    const gen = S.cropGen = (S.cropGen || 0) + 1; // a newer request (new recording) supersedes any search still running
+    const mine = S.cropBusy = (async () => {
       let box = null; const t0 = Date.now();
       try {
         const smp = (await cropSamples()).filter((s, _, arr) => s.w === arr[0].w && s.h === arr[0].h);
@@ -221,12 +221,13 @@
         const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(p, 0, 0, c.width, c.height);
         box = B.autoCropBox(B.rgbaToGray(x.getImageData(0, 0, c.width, c.height).data, c.width * c.height), c.width, c.height);
       }
+      if (gen !== S.cropGen) return; // stale: belongs to a previous recording
       if (silent && S.cropTouched > t0) return; // the user adjusted the frame while it was being searched: keep their box
       S.crop = { x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1 };
       syncSliders(); drawCrop();
       if (!silent) toast(box.found ? 'CT image located — adjust the sliders if needed.' : 'Could not find the skull automatically; using the full frame.');
     })();
-    try { await S.cropBusy; } finally { S.cropBusy = null; }
+    try { await mine; } finally { if (S.cropBusy === mine) S.cropBusy = null; }
   }
   function onCropSlider() {
     S.cropTouched = Date.now();
