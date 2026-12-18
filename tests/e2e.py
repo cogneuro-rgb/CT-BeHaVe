@@ -21,6 +21,7 @@ with sync_playwright() as p:
     page = ctx.new_page(); errs = []
     page.on('pageerror', lambda e: errs.append(str(e))); page.on('console', lambda m: m.type == 'error' and 'Estimating resolution' not in m.text and errs.append(m.text))
     page.goto('http://127.0.0.1:8765/index.html'); page.wait_for_load_state('networkidle')
+    page.evaluate("document.querySelectorAll('details.fold').forEach(d=>d.open=true)")
     check('page loads, BEHaVE core present', page.evaluate('typeof window.BEHaVE.segment') == 'function')
 
     # ---- Scenario A: one tap "Run default" on an MP4 (H.264) or WebM, everything assumed
@@ -66,7 +67,7 @@ with sync_playwright() as p:
     import re as _re
     _m = _re.search(r'([\d.]+) mm to the image right', sh.replace('about ', ''))
     check('manual midline shift ~10 px to the right is reported in mm', bool(_m) and abs(float(_m.group(1)) - 10 * px_mm) < 0.8, sh[sh.find('Midline'):sh.find('Midline') + 120])
-    page.uncheck('#ichIvh'); page.fill('#ichAge', '62'); page.fill('#ichGcs', '9'); page.wait_for_timeout(300); ichs = page.inner_text('#ichOut')
+    page.evaluate("document.getElementById('ichBox').open=true"); page.uncheck('#ichIvh'); page.fill('#ichAge', '62'); page.fill('#ichGcs', '9'); page.wait_for_timeout(300); ichs = page.inner_text('#ichOut')
     check('ICH score 1 for GCS 9, 62 y, ~17 mL, no IVH (7-13 %)', '1 / 6' in ichs and '7-13 %' in ichs, ichs[:120])
     page.check('#ichIvh'); page.fill('#ichAge', '82'); page.wait_for_timeout(300); ichs = page.inner_text('#ichOut')
     check('ICH score 3 with IVH + age 82 + GCS 9 (56-78 %)', '3 / 6' in ichs and '56-78 %' in ichs, ichs[:120])

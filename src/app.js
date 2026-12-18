@@ -293,6 +293,7 @@
     afterFrames(true);
   }
   function afterFrames(quiet) {
+    $('sum2').textContent = S.frames.length ? `${S.frames.length} slices · tap to open` : 'advanced · tap to open';
     renderStrip();
     if (S.frames.length >= 2) { unlock('s3', 's4'); buildStack(); renderViewer(); ensureGeoDefaults(); }
     else if (!quiet) toast('Fewer than 2 slices were found — change the settings or use manual capture.');
@@ -342,7 +343,8 @@
     return series > 0 && S.frames.length ? base * (series / S.frames.length) : base;
   }
   function updateGeoInfo() {
-    const e = effSpacing(); $('geoInfo').textContent = `Effective slice spacing used: ${fmt(e, 2)} mm` + (S.ocrInfo && S.ocrInfo.summary ? ' · ' + S.ocrInfo.summary : '');
+    const e = effSpacing(); { const gi = S.frames.length ? geomInfo() : null; $('sum3').textContent = gi ? `${S.thickness ? 'thickness ' + fmt(S.thickness, 2) + ' mm · ' : ''}${spansNow() ? 'per-frame spacing from image numbers' : 'spacing ' + fmt(e, 2) + ' mm'} · tap to open` : 'advanced · tap to open'; }
+    $('geoInfo').textContent = `Effective slice spacing used: ${fmt(e, 2)} mm` + (S.ocrInfo && S.ocrInfo.summary ? ' · ' + S.ocrInfo.summary : '');
   }
 
   const OCR_BASE = new URL('vendor/tesseract/', location.href).href;
@@ -432,7 +434,7 @@
       if (comb.win && comb.win.W) { $('gW').value = comb.win.W; $('gL').value = comb.win.L; found.push(`window W${comb.win.W}/L${comb.win.L}`); S.geo.src.win = 'overlay text'; }
       S.ocrInfo.summary = found.length ? 'OCR found: ' + found.join(', ') : 'OCR found no thickness / location / window text — using the values below';
     } catch (e) { if (!/slices changed/.test(e.message)) console.error(e); S.ocrInfo = { summary: /slices changed/.test(e.message) ? 'OCR skipped (the slices were changed meanwhile)' : 'OCR unavailable: ' + e.message }; }
-    $('btnOcr').disabled = false; updateGeoInfo();
+    $('btnOcr').disabled = false; updateGeoInfo(); if (S.seg) update();
   }
 
   /** Ruler: tap two points on the viewer, enter the real distance → pixel size. */
@@ -497,7 +499,7 @@
 
   function update() {
     if (!S.seg) return;
-    const p = S.seg.p; S.masks = B.selectionMasks(S.seg, S.sel); applyEdits(); S.meas = B.measure(S.masks, S.stack.w, S.stack.h, p.pxMm, p.spacingMm, spansNow());
+    const p = S.seg.p; p.spacingMm = effSpacing(); if (S.geo && S.geo.resolved && S.geo.src.spacing) S.geo.resolved.src.spacing = S.geo.src.spacing; S.masks = B.selectionMasks(S.seg, S.sel); applyEdits(); S.meas = B.measure(S.masks, S.stack.w, S.stack.h, p.pxMm, p.spacingMm, spansNow());
     renderViewer(); renderBars(); renderResult();
     clearTimeout(update.t); update.t = setTimeout(() => { if (!S.seg) return; S.sens = hasEdits() ? null : B.sensitivity(S.stack, S.seg, S.sel, 5); if (S.sens && S.meas && S.meas.spans) { const uni = S.meas.areasMm2.reduce((s, x) => s + x, 0) * S.seg.p.spacingMm / 1000, f = uni ? S.meas.volMl / uni : 1; S.sens = { lo: S.sens.lo * f, hi: S.sens.hi * f }; } computeExtras(); renderResult(); renderIch(); renderViewer(); }, 450);
   }
@@ -665,9 +667,22 @@
   }
 
   /* ------------------------------------------------------------------- result */
+  /** What was detected for slice geometry, in words: used by the screen, summary, CSV and PDF so they always agree. */
+  function geomInfo() {
+    const m = S.meas, p = S.seg ? S.seg.p : { spacingMm: effSpacing() }, g = (S.geo && S.geo.resolved) || { src: {} }, nums = frameNums(), sp = m && m.spans ? m.spans : null;
+    const est = S.thickSrc && /^estimated/.test(S.thickSrc);
+    const thickness = S.thickness ? `${fmt(S.thickness, 2)} mm (${est ? 'ESTIMATED from anatomy, about ±20 %' : S.thickSrc || 'entered'})` : 'not found - ' + (g.src.spacing || 'default').replace(/^per-frame.*/, 'default 5 mm assumed');
+    const pitch = S.pitch ? `${fmt(S.pitch, 2)} mm (${S.pitchSrc})` : S.thickness ? `${fmt(S.thickness, 2)} mm (taken equal to thickness: contiguous slices assumed)` : '-';
+    let used;
+    if (sp) { const mean = sp.reduce((s, x) => s + x, 0) / sp.length; used = `per kept frame ${fmt(Math.min(...sp), 1)} to ${fmt(Math.max(...sp), 1)} mm, mean ${fmt(mean, 2)} mm (viewer image numbers x ${fmt(pitchNow(), 2)} mm)`; }
+    else used = `${fmt(p.spacingMm, 2)} mm for every frame (${g.src.spacing || 'entered'})`;
+    const imgs = nums ? `${Math.round(Math.min(...nums))}-${Math.round(Math.max(...nums))} (${Math.round(Math.abs(Math.max(...nums) - Math.min(...nums)) + 1)} images), ${S.frames.length} kept` + (S.imgInfo && S.imgInfo.merged ? `, ${S.imgInfo.merged} repeats merged` : '') : null;
+    const extent = sp ? sp.reduce((s, x) => s + x, 0) : S.frames.length * p.spacingMm;
+    return { thickness, pitch, used, imgs, extent, spans: sp };
+  }
   function warningsList() {
     const w = [], g = S.geo.resolved, m = S.meas, seg = S.seg, n = S.frames.length;
-    const sp = seg ? seg.p.spacingMm : 5, extentMm = n * sp;
+    const sp = seg ? seg.p.spacingMm : 5, extentMm = S.meas && S.meas.spans ? S.meas.spans.reduce((s, x) => s + x, 0) : n * sp;
     if (extentMm > 230) w.push(`${n} slices x ${fmt(sp, 1)} mm = ${Math.round(extentMm)} mm, taller than a head (about 150-220 mm). The real slice thickness is probably smaller (for a skull-base-to-vertex series of ${n} slices, roughly ${fmt(170 / n, 1)}-${fmt(220 / n, 1)} mm). Enter the true thickness (and the number of images in the full series) in step 3, otherwise the volume is over-estimated in proportion.`);
     if (hasEdits()) w.push('The outline was edited by hand (brush / eraser / grow), so the +/-5 HU range is not shown.');
     if (g.warnings) w.push(...g.warnings);
@@ -700,16 +715,17 @@
     if (!m.nSlices) { el.innerHTML = '<div class="big">0 <small>mL</small></div><p>No haemorrhage region selected. Lower the threshold in Settings, or tap a yellow candidate on the slice viewer.</p>'; return; }
     const sens = S.sens ? `${fmt(S.sens.lo)} – ${fmt(S.sens.hi)} mL` : (hasEdits() ? 'n/a (hand-edited)' : 'computing…');
     const cm = (v) => fmt(v / 10, 1);
-    const warns = warningsList(), sh = shiftText(), iv = ivhText();
+    const warns = warningsList(), sh = shiftText(), iv = ivhText(), gi = geomInfo();
     el.innerHTML = `
       <div class="big">${fmt(m.volMl)} <small>mL</small></div>
-      <div class="hint">Planimetric volume: Σ(area × ${fmt(p.spacingMm, 2)} mm) over ${m.nSlices} slice(s)</div>
+      <div class="hint">Planimetric volume: Σ(area × slice spacing) over ${m.nSlices} slice(s) — ${gi.spans ? 'per-frame spacing from image numbers' : fmt(p.spacingMm, 2) + ' mm each'}${S.thickness ? '; thickness ' + fmt(S.thickness, 2) + ' mm' : ''}</div>
       <div class="cards">
         <div class="card"><b>ABC/2 (Kothari) for comparison</b><span>${abc ? fmt(abc.volMl) : '–'} mL</span><br><small>${abc ? `${cm(abc.Amm)} × ${cm(abc.Bmm)} × ${cm(abc.Cmm)} cm` : ''}</small></div>
         <div class="card"><b>Threshold sensitivity (±5 HU)</b><span>${sens}</span></div>
         <div class="card"><b>Largest slice</b><span>${abc ? 'slice ' + (abc.sliceIndex + 1) : '–'}</span><br><small>${abc ? fmt(m.areasMm2[abc.sliceIndex] / 100, 1) + ' cm²' : ''}</small></div>
         <div class="card"><b>Pixel size</b><span>${p.pxMm.toFixed(3)} mm/px</span><br><small>${g.src.px}</small></div>
-        <div class="card"><b>Slice spacing</b><span>${fmt(p.spacingMm, 2)} mm</span><br><small>${g.src.spacing}</small></div>
+        <div class="card"><b>Slice thickness</b><span>${S.thickness ? fmt(S.thickness, 2) + ' mm' : 'not found'}</span><br><small>${gi.thickness}</small></div>
+        <div class="card"><b>Slice spacing used</b><span>${gi.spans ? fmt(Math.min(...gi.spans), 1) + '–' + fmt(Math.max(...gi.spans), 1) + ' mm' : fmt(p.spacingMm, 2) + ' mm'}</span><br><small>${gi.used}${gi.imgs ? '<br>images ' + gi.imgs : ''}</small></div>
         <div class="card"><b>≥ 30 mL?</b><span>${m.volMl >= 30 ? 'yes' : 'no'}</span><br><small>ICH-score volume cut-off</small></div>
         <div class="card find"><b>Midline shift</b><span>${sh.main}</span><br><small>${sh.sub}</small></div>
         <div class="card find"><b>Intraventricular extension</b><span>${iv.main}</span><br><small>${iv.sub}</small></div>
@@ -723,7 +739,7 @@
     return [`CT-BeHaVe v${B.version} — intracerebral haemorrhage volume estimate (research prototype, not a medical device)`,
       `Volume (planimetric): ${fmt(m.volMl)} mL${S.sens ? ` (threshold ±5 HU: ${fmt(S.sens.lo)}–${fmt(S.sens.hi)} mL)` : ''}`,
       a ? `ABC/2: ${fmt(a.volMl)} mL  (A ${fmt(a.Amm / 10)} × B ${fmt(a.Bmm / 10)} × C ${fmt(a.Cmm / 10)} cm)` : '',
-      `Slices: ${S.frames.length} used, haematoma on ${m.nSlices}; spacing ${fmt(p.spacingMm, 2)} mm (${g.src.spacing}); pixel ${p.pxMm.toFixed(3)} mm (${g.src.px}); threshold grey ${S.seg.thr.toFixed(0)}`,
+      `Slices: ${S.frames.length} used, haematoma on ${m.nSlices}; thickness ${S.thickness ? fmt(S.thickness, 2) + ' mm' : 'not found'}; spacing ${geomInfo().used}; pixel ${p.pxMm.toFixed(3)} mm (${g.src.px}); threshold grey ${S.seg.thr.toFixed(0)}`,
       `Midline shift: ${shiftText().main} (${shiftText().sub})`, `Intraventricular extension: ${ivhText().main}${$('ichIvh').checked ? ' (marked present)' : ''}`, (() => { const r = ichResult(); return r ? `ICH score ${r.total}/6 - 30-day mortality in published cohorts ${r.mortality}` : ''; })(),
       'Checks: ' + checksNow().map((c) => `${c.status.toUpperCase()} ${c.title}`).join('; '),
       'Caveats: ' + warningsList().join(' | ')].filter(Boolean).join('\n');
@@ -769,6 +785,7 @@
     const cols = 3, rowsPer = 4, perPage = cols * rowsPer, gap = 10, cw = (W - 2 * M - gap * (cols - 1)) / cols, ch = 150, total = 1 + Math.ceil(idx.length / perPage);
     // ---- page 1: summary
     header('Intracerebral haemorrhage volume report');
+    const gi = geomInfo();
     let y = 118; pdf.text(`Date: ${now.toLocaleString()}`, M, y, { size: 9.5 }); if (caseId) pdf.text(`Case: ${caseId}`, W - M, y, { size: 9.5, bold: true, align: 'right' });
     y += 14; pdf.text(`Source: ${S.src ? S.src.name || S.src.type : ''} - ${S.frames.length} slices used, haematoma on ${m.nSlices}`, M, y, { size: 9.5, color: grey });
     y += 30; pdf.text('Haematoma volume (planimetric)', M, y, { size: 11, bold: true }); y += 36; pdf.text(`${fmt(m.volMl)} mL`, M, y, { size: 34, bold: true, color: red });
@@ -778,7 +795,10 @@
     const rows = [
       ['ABC/2 (Kothari) for comparison', a ? `${fmt(a.volMl)} mL  (A ${fmt(a.Amm / 10, 1)} x B ${fmt(a.Bmm / 10, 1)} x C ${fmt(a.Cmm / 10, 1)} cm)` : '-'],
       ['Largest slice', a ? `slice ${a.sliceIndex + 1}, ${fmt(m.areasMm2[a.sliceIndex] / 100, 1)} cm2` : '-'],
-      ['Slice spacing', `${fmt(p.spacingMm, 2)} mm  (${g.src.spacing})`],
+      ['Slice thickness', gi.thickness],
+      ['Interslice distance', gi.pitch],
+      ['Spacing used', gi.used],
+      ...(gi.imgs ? [['Images covered', gi.imgs]] : []),
       ['Pixel size', `${p.pxMm.toFixed(3)} mm/px  (${g.src.px})`], ['Pixel size source', String(g.src.px).slice(0, 90)],
       ['Segmentation threshold', `grey ${S.seg.thr.toFixed(0)} (assumed window W80/L40)`],
     ];
@@ -802,7 +822,7 @@
       const z = idx[k], pos = k % perPage, cx = M + (pos % cols) * (cw + gap), cy = 108 + Math.floor(pos / cols) * (ch + 34);
       const j = sliceJpeg(z, 2), sc = Math.min(cw / j.w, ch / j.h), iw = j.w * sc, ih = j.h * sc;
       pdf.rect(cx, cy, cw, ch, { fill: [0, 0, 0] }); pdf.image(j.url, j.w, j.h, cx + (cw - iw) / 2, cy + (ch - ih) / 2, iw, ih);
-      pdf.text(`Slice ${z + 1}`, cx, cy + ch + 11, { size: 9, bold: true }); pdf.text(`${fmt(m.areasMm2[z] / 100, 2)} cm2 - ${fmt((m.areasMm2[z] * p.spacingMm) / 1000, 2)} mL`, cx + cw, cy + ch + 11, { size: 8.5, color: grey, align: 'right' });
+      pdf.text(`Slice ${z + 1}`, cx, cy + ch + 11, { size: 9, bold: true }); pdf.text(`${fmt(m.areasMm2[z] / 100, 2)} cm2 - ${fmt((m.areasMm2[z] * (m.spans ? m.spans[z] : p.spacingMm)) / 1000, 2)} mL`, cx + cw, cy + ch + 11, { size: 8.5, color: grey, align: 'right' });
       if ((k + 1) % perPage === 0 || k === idx.length - 1) footer(2 + Math.floor(k / perPage), total);
       await new Promise((r) => setTimeout(r, 0)); // keep the page responsive
     }
@@ -814,9 +834,9 @@
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   }
   function csv() {
-    const p = S.seg.p, rows = ['slice,frame_time_s,haematoma_area_px,haematoma_area_mm2,slab_volume_mL'];
-    S.meas.areasPx.forEach((a, i) => rows.push([i + 1, S.frames[i].t != null && S.src.type === 'video' ? S.frames[i].t.toFixed(3) : '', a, S.meas.areasMm2[i].toFixed(2), ((S.meas.areasMm2[i] * p.spacingMm) / 1000).toFixed(4)].join(',')));
-    rows.push(`total,,,,${S.meas.volMl.toFixed(3)}`, `# pixel_mm=${p.pxMm.toFixed(4)} spacing_mm=${p.spacingMm.toFixed(3)} threshold_grey=${S.seg.thr.toFixed(1)}`);
+    const p = S.seg.p, rows = ['slice,frame_time_s,haematoma_area_px,haematoma_area_mm2,slab_volume_mL,span_mm,viewer_image_no'];
+    S.meas.areasPx.forEach((a, i) => rows.push([i + 1, S.frames[i].t != null && S.src.type === 'video' ? S.frames[i].t.toFixed(3) : '', a, S.meas.areasMm2[i].toFixed(2), ((S.meas.areasMm2[i] * (S.meas.spans ? S.meas.spans[i] : p.spacingMm)) / 1000).toFixed(4), S.meas.spans ? S.meas.spans[i].toFixed(2) : p.spacingMm.toFixed(2), S.frames[i].imgNo != null ? Math.round(S.frames[i].imgNo) : ''].join(',')));
+    rows.push(`total,,,,${S.meas.volMl.toFixed(3)},,`, `# pixel_mm=${p.pxMm.toFixed(4)} spacing_mm=${S.meas.spans ? 'per-frame(see span_mm)' : p.spacingMm.toFixed(3)} thickness_mm=${S.thickness || ''} interslice_mm=${S.pitch || S.thickness || ''} threshold_grey=${S.seg.thr.toFixed(1)}`);
     return rows.join('\n');
   }
 

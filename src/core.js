@@ -14,7 +14,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const B = { version: '0.5.1' };
+  const B = { version: '0.5.2' };
 
   /* ------------------------------------------------------------------ basics */
 

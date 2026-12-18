@@ -83,3 +83,12 @@ footer{max-width:880px;margin:0 auto;padding:6px 14px 24px;color:var(--mut);font
 .checks summary{cursor:pointer;padding:4px 0}.checks .cw{color:#f0b429}
 .checks ul{list-style:none;margin:6px 0;padding:0}.chk{display:flex;gap:8px;margin:6px 0;font-size:.88em;line-height:1.35}
 .chk>span{width:1.3em;flex:none;text-align:center}.chk.ok>span{color:#3ecf8e}.chk.warn>span{color:#f0b429}.chk.fail>span{color:#ff5c5c}.chk.na>span{color:#8aa}
+
+.howto{background:var(--card);border:1px solid var(--line);border-left:4px solid #0b7a75;border-radius:12px;padding:8px 14px;margin:10px 0}
+.howto summary{cursor:pointer;padding:4px 0}.howto ol{margin:6px 0 4px 18px;padding:0}.howto li{margin:5px 0;line-height:1.4}
+details.fold>summary{cursor:pointer;list-style:none;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px}
+details.fold>summary::-webkit-details-marker{display:none}
+details.fold>summary h2{margin:4px 0;display:inline-block}
+details.fold>summary::after{content:'▸';margin-left:auto;color:#789}details.fold[open]>summary::after{content:'▾'}
+details.fold .sum{font-size:.82em;color:#8aa;font-weight:400}
+details.fold.locked{opacity:.6;pointer-events:auto}details.fold.locked>*:not(summary){pointer-events:none}

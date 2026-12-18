@@ -23,9 +23,21 @@
 </div>
 
 <main>
+<section class="howto" id="howto">
+  <details open><summary><b>How to use</b></summary>
+  <ol>
+    <li><b>Get the CT.</b> Film the radiology monitor while you scroll the axial brain slices (skull base → vertex), or load a screen recording or images. Keep the corner <i>image number</i> and the <i>series name</i> (for example “BRAIN AXIAL 2MM”) in view: they let the app work out slice thickness and spacing.</li>
+    <li><b>Tap ⚡ Auto-detect &amp; go.</b> The app finds the distinct slices, reads the overlay text (offline), outlines the haematoma and gives the volume.</li>
+    <li><b>Review.</b> Scroll through the slices below. Tap a yellow region to include or exclude it, or use the brush / eraser. Read the <i>Accuracy checks</i> under the result.</li>
+    <li><b>Report.</b> Tap <b>📄 PDF report</b>. Optional: ICH score (age, GCS) and midline shift.</li>
+  </ol>
+  <p class="hint">Steps 2 and 3 below (slice extraction, spacing and pixel size) are collapsed: open them only to fine-tune. Everything runs on this device; nothing is uploaded.</p>
+  </details>
+</section>
+
 <!-- 1 INPUT -->
 <section class="step" id="s1">
-  <h2><span class="n">1</span> Get the CT slices</h2>
+  <h2><span class="n">1</span> Get the CT slices &amp; run</h2>
   <p class="hint">Film the radiology monitor while you scroll through the axial brain-window slices (skull base → vertex, steady speed), or load a screen recording / images.</p>
   <div class="row">
     <label class="btn primary">📹 Record video<input id="inRecord" type="file" accept="video/*" capture="environment" hidden></label>
@@ -45,8 +57,7 @@
 </section>
 
 <!-- 2 SLICES -->
-<section class="step locked" id="s2">
-  <h2><span class="n">2</span> Extract the slices</h2>
+<details class="step locked fold" id="s2"><summary><h2><span class="n">2</span> Extract the slices</h2><span class="sum" id="sum2">advanced · tap to open</span></summary>
   <p class="hint">Drag the <b style="color:#0b7a75">green frame</b> over the CT image; drag its corner dots to resize. Touch outside the frame to scroll the page.</p>
   <div class="cropbox">
     <div class="cropwrap" id="cropWrap">
@@ -87,11 +98,10 @@
   <progress id="exBar" max="100" value="0" hidden></progress>
   <div id="strip" class="strip"></div>
   <div id="stripInfo" class="hint"></div>
-</section>
+</details>
 
 <!-- 3 GEOMETRY -->
-<section class="step locked" id="s3">
-  <h2><span class="n">3</span> Slice spacing &amp; pixel size</h2>
+<details class="step locked fold" id="s3"><summary><h2><span class="n">3</span> Slice spacing &amp; pixel size</h2><span class="sum" id="sum3">advanced · tap to open</span></summary>
   <p class="hint">A video has no DICOM header. Choose where the geometry comes from. Volume scales linearly with spacing and with the <em>square</em> of the pixel size.</p>
   <fieldset>
     <label class="opt"><input type="radio" name="gmode" value="extract" checked> <b>Extract</b> — read overlay text (thickness, slice location, window) with offline OCR; pixel size from skull width</label>
@@ -108,7 +118,7 @@
   </div>
   <div class="row"><button class="btn" id="btnOcr">Read overlay text (OCR)</button><button class="btn" id="btnRuler">Measure a known length on the image…</button><span id="geoInfo" class="hint"></span></div>
   <p class="hint">If fewer frames were kept than the series holds (fast scroll, default sampling), enter the series' real slice count: effective spacing = spacing × slices in series ÷ frames kept.</p>
-</section>
+</details>
 
 <!-- 4 SEGMENT -->
 <section class="step locked" id="s4">
@@ -175,7 +185,7 @@
     <button class="btn" id="repLogoClear" type="button">Use default mark</button>
   </details>
   <div id="result"></div>
-  <details class="adv" id="ichBox" open><summary><b>ICH score</b> (Hemphill 2001) — enter age and GCS</summary>
+  <details class="adv" id="ichBox"><summary><b>ICH score</b> (Hemphill 2001) — enter age and GCS</summary>
     <div class="grid">
       <label>Age (years) <input type="number" id="ichAge" min="0" max="120" inputmode="numeric"></label>
       <label>GCS on arrival (3–15) <input type="number" id="ichGcs" min="3" max="15" inputmode="numeric"></label>
