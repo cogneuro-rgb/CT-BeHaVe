@@ -132,6 +132,12 @@ t('autoCropMulti: portrait frame, skull partly broken, glare/UI frames ignored',
   const b = B.autoCropMulti(frames, W, H); assert.ok(b.found, 'found');
   assert.ok(b.x0 * W <= 24 && b.x1 * W >= 156 && b.y0 * H <= 86 && b.y1 * H >= 254, JSON.stringify(b)); // whole skull (x 24-156, y 86-254) inside the box
 });
+t('autoCropMulti: small head in a landscape frame with a bright UI bar still gets the whole skull', () => {
+  const W = 320, H = 180, ring = (cx, cy, rx, ry, g) => { for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const d = ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2; if (d <= 1 && d > 0.8) { const a = Math.atan2(y - cy, x - cx); if (!(a > 0.2 && a < 0.5)) g[y * W + x] = 230; } else if (d <= 0.8) g[y * W + x] = 100; } };
+  const frames = [0, 1, 2, 3, 4, 5, 6].map((k) => { const g = new Float32Array(W * H).fill(30); for (let y = 0; y < 10; y++) for (let x = 0; x < W; x++) g[y * W + x] = 250; ring(200 + k, 100, 28 + k, 34, g); return g; });
+  const b = B.autoCropMulti(frames, W, H); assert.ok(b.found, 'found');
+  assert.ok(b.x0 * W <= 172 && b.x1 * W >= 234 && b.y0 * H <= 66 && b.y1 * H >= 134, JSON.stringify(b));
+});
 t('autoCropBox finds the CT image on a 16:9 screen', () => {
   const ph = makePhantom({ nSlices: 1 }), W = 320, H = 180, scr = new Uint8Array(W * H);
   const s = 150, ox = 130, oy = 15; // 150-px square placed right of centre

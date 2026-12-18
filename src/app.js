@@ -148,6 +148,7 @@
   }
   function afterSource(keepFrames) {
     S.thickness = S.pitch = S.thickSrc = S.pitchSrc = null; S.useSpans = false; S.imgInfo = null; // new recording: forget the previous one's geometry
+    if (S.userThick > 0) { S.thickness = S.userThick; S.thickSrc = 'entered by you'; $('gSpacing').value = S.userThick; } // a thickness typed in step 1 applies to every recording until cleared
     if (!keepFrames) { S.frames = []; resetResults(); }
     unlock('s2'); $('btnDefault').disabled = false;
     S.crop = { x0: 0, y0: 0, x1: 1, y1: 1 };
@@ -183,19 +184,23 @@
         if (d.h.includes('l')) c.x0 = clamp(d.c.x0 + dx, 0, d.c.x1 - MIN); if (d.h.includes('r')) c.x1 = clamp(d.c.x1 + dx, d.c.x0 + MIN, 1);
         if (d.h.includes('t')) c.y0 = clamp(d.c.y0 + dy, 0, d.c.y1 - MIN); if (d.h.includes('b')) c.y1 = clamp(d.c.y1 + dy, d.c.y0 + MIN, 1);
       }
-      S.crop = c; placeFrame(); syncSliders();
+      S.cropTouched = Date.now(); S.crop = c; placeFrame(); syncSliders();
     });
     const end = () => { d = null; }; frame.addEventListener('pointerup', end); frame.addEventListener('pointercancel', end);
   }
   function syncSliders() { $('cropL').value = S.crop.x0 * 100; $('cropR').value = S.crop.x1 * 100; $('cropT').value = S.crop.y0 * 100; $('cropB').value = S.crop.y1 * 100; }
   /** Locate the head by looking at several frames spread through the video (or several images), not just one: robust to blur, glare and skull-base slices. */
   async function cropSamples() {
-    const grab = (el, sw, sh) => { const k = Math.min(1, 320 / sw), c = document.createElement('canvas'); c.width = Math.round(sw * k); c.height = Math.round(sh * k); const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(el, 0, 0, c.width, c.height); return { w: c.width, h: c.height, g: B.rgbaToGray(x.getImageData(0, 0, c.width, c.height).data, c.width * c.height) }; };
+    const grab = (el, sw, sh) => { const k = Math.min(1, 480 / sw), c = document.createElement('canvas'); c.width = Math.round(sw * k); c.height = Math.round(sh * k); const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(el, 0, 0, c.width, c.height); return { w: c.width, h: c.height, g: B.rgbaToGray(x.getImageData(0, 0, c.width, c.height).data, c.width * c.height) }; };
     const out = [];
     if (S.src && S.src.type === 'video') {
-      const v = $('video'), t0 = v.currentTime, wasPaused = v.paused; v.pause();
-      try { for (const f of [0.06, 0.15, 0.25, 0.35, 0.45, 0.55, 0.65, 0.75, 0.85, 0.94]) { await seek(v, v.duration * f); await sleep(40); out.push(grab(v, v.videoWidth, v.videoHeight)); } } catch (e) { console.warn('crop sampling', e); }
-      try { await seek(v, t0); } catch (e) { /* ignore */ } if (!wasPaused) v.play().catch(() => {});
+      const v0 = $('video'), v = document.createElement('video'); // a private copy, so sampling never moves the video the user is looking at or capturing from
+      v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = v0.currentSrc || v0.src;
+      try {
+        await new Promise((res, rej) => { v.onloadeddata = res; v.onerror = () => rej(new Error('crop video load')); setTimeout(() => rej(new Error('crop video timeout')), 8000); });
+        for (const f of [0.05, 0.12, 0.2, 0.28, 0.36, 0.44, 0.52, 0.6, 0.68, 0.76, 0.84, 0.92]) { await seek(v, v.duration * f); await sleep(40); out.push(grab(v, v.videoWidth, v.videoHeight)); }
+      } catch (e) { console.warn('crop sampling', e); }
+      v.removeAttribute('src'); v.load();
     } else if (S.src && S.src.type === 'images' && S.src.files.length > 1) {
       const n = S.src.files.length, ids = [...new Set(Array.from({ length: Math.min(8, n) }, (_, k) => Math.round((k * (n - 1)) / Math.max(1, Math.min(8, n) - 1))))];
       for (const i of ids) { try { const bm = await createImageBitmap(S.src.files[i]); out.push(grab(bm, bm.width, bm.height)); bm.close(); } catch (e) { /* ignore */ } }
@@ -206,7 +211,7 @@
     const p = S.preview; if (!p) return;
     if (S.cropBusy) return S.cropBusy;
     S.cropBusy = (async () => {
-      let box = null;
+      let box = null; const t0 = Date.now();
       try {
         const smp = (await cropSamples()).filter((s, _, arr) => s.w === arr[0].w && s.h === arr[0].h);
         if (smp.length >= 3) box = B.autoCropMulti(smp.map((s) => s.g), smp[0].w, smp[0].h);
@@ -216,6 +221,7 @@
         const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(p, 0, 0, c.width, c.height);
         box = B.autoCropBox(B.rgbaToGray(x.getImageData(0, 0, c.width, c.height).data, c.width * c.height), c.width, c.height);
       }
+      if (silent && S.cropTouched > t0) return; // the user adjusted the frame while it was being searched: keep their box
       S.crop = { x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1 };
       syncSliders(); drawCrop();
       if (!silent) toast(box.found ? 'CT image located — adjust the sliders if needed.' : 'Could not find the skull automatically; using the full frame.');
@@ -223,6 +229,7 @@
     try { await S.cropBusy; } finally { S.cropBusy = null; }
   }
   function onCropSlider() {
+    S.cropTouched = Date.now();
     const L = +$('cropL').value / 100, R = +$('cropR').value / 100, T = +$('cropT').value / 100, Bm = +$('cropB').value / 100;
     S.crop = { x0: Math.min(L, R - 0.1), x1: Math.max(R, L + 0.1), y0: Math.min(T, Bm - 0.1), y1: Math.max(Bm, T + 0.1) };
     drawCrop();
@@ -898,10 +905,16 @@
     document.querySelectorAll('input[name=slmode]').forEach((r) => (r.onchange = () => setMode(r.value)));
     $('gSpacing').addEventListener('input', () => {
       const v = +$('gSpacing').value; if (!(v > 0)) return;
+      S.userThick = v; $('inThick').value = v;
       // the entered number is the slice thickness / centre-to-centre distance: it replaces whatever OCR or inference gave, and every report follows it
       S.thickness = v; S.pitch = null; S.pitchSrc = null; S.thickSrc = 'entered by you'; S.useSpans = !!frameNums();
       if (S.geo) S.geo.src.spacing = S.useSpans ? 'per-frame: viewer image numbers × thickness entered by you' : 'entered by you';
       updateGeoInfo(); if (S.seg) update();
+    });
+    $('inThick').addEventListener('input', () => {
+      const v = +$('inThick').value;
+      if (v > 0) { $('gSpacing').value = v; $('gSpacing').dispatchEvent(new Event('input')); }
+      else { S.userThick = null; if (S.thickSrc === 'entered by you') { S.thickness = S.thickSrc = null; S.useSpans = false; updateGeoInfo(); } } // blank = back to auto-detect
     });
     $('gSeries').addEventListener('input', () => { updateGeoInfo(); if (S.seg) update(); });
     $('dupAuto').onchange = () => ($('dupThr').disabled = $('dupAuto').checked); $('dupThr').disabled = true;

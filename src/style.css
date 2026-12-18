@@ -92,3 +92,4 @@ details.fold>summary h2{margin:4px 0;display:inline-block}
 details.fold>summary::after{content:'▸';margin-left:auto;color:#789}details.fold[open]>summary::after{content:'▾'}
 details.fold .sum{font-size:.82em;color:#8aa;font-weight:400}
 details.fold.locked{opacity:.6;pointer-events:auto}details.fold.locked>*:not(summary){pointer-events:none}
+.thickrow{align-items:center;gap:.6rem}.thickrow label{display:flex;gap:.4rem;align-items:center;font-weight:600}.thickrow input{width:6.5rem}

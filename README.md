@@ -144,6 +144,10 @@ Midline: one line for the whole stack. The interhemispheric line is found where 
 - Interslice (centre-to-centre) distance = slice-location difference ÷ image-number difference when locations are printed; volume uses it, and a thickness-vs-spacing mismatch (gaps/overlap) is flagged.
 - If no thickness is printed but image numbers are read, thickness is **estimated** from anatomy (≈135 mm skull base to vertex ÷ images covered, snapped to a standard value) and clearly flagged as an estimate.
 
+### v0.5.4 – thickness asked up front, crop works for landscape phone videos
+- Step 1 now has a "Slice thickness" box. A typed value overrides OCR/estimates for every recording until cleared; blank = auto-detect.
+- The green box finder was rebuilt: it tries several bone thresholds, ignores UI bars/text/glare, joins broken skull rings, searches 12 frames from a private copy of the video, and pads every side, so a small or landscape head is no longer clipped.
+
 ### v0.5.3 – entered thickness honoured, steadier crop on vertical videos
 - A slice thickness you type now replaces the detected/estimated value everywhere (screen, PDF, CSV, summary) and keeps per-frame spacing from the viewer image numbers.
 - The green crop box is found from 10 frames spread through the video (not one), so portrait phone recordings no longer cut off the skull.

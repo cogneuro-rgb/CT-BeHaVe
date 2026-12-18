@@ -14,7 +14,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const B = { version: '0.5.3' };
+  const B = { version: '0.5.4' };
 
   /* ------------------------------------------------------------------ basics */
 
@@ -800,31 +800,45 @@
    * largest (a skull on a phone-filmed monitor often breaks into several pieces), ignoring tiny text and full-frame glare. null if none.
    */
   B.headBox = function (gray, w, h) {
-    const g = B.blur(gray, w, h, 1), sorted = Float32Array.from(g).sort(); let thr = 235;
-    const cnt = (t) => { let c = 0; for (let i = 0; i < g.length; i++) if (g[i] >= t) c++; return c; };
-    if (cnt(thr) < 0.002 * g.length) thr = Math.max(120, sorted[Math.floor(0.992 * sorted.length)]);
-    const m = new Uint8Array(g.length); for (let i = 0; i < g.length; i++) m[i] = g[i] >= thr ? 1 : 0;
-    const L = B.labelVolume(m, w, h, 1); if (!L.count) return null;
-    let big = 1; for (let i = 2; i <= L.count; i++) if (L.sizes[i] > L.sizes[big]) big = i;
-    const keep = new Uint8Array(L.count + 1); for (let i = 1; i <= L.count; i++) if (L.sizes[i] >= 0.2 * L.sizes[big]) keep[i] = 1;
-    let x0 = w, y0 = h, x1 = -1, y1 = -1;
-    for (let i = 0; i < g.length; i++) if (keep[L.labels[i]]) { const x = i % w, y = (i / w) | 0; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
-    const bw = x1 - x0 + 1, bh = y1 - y0 + 1, area = (bw * bh) / (w * h), asp = bw / bh;
-    if (area < 0.04 || area > 0.97 || asp < 0.55 || asp > 1.8) return null;
-    return { x0, y0, x1: x1 + 1, y1: y1 + 1, w, h };
+    const g = B.blur(gray, w, h, 1), sorted = Float32Array.from(g).sort(), p995 = sorted[Math.floor(0.995 * sorted.length)];
+    // The skull is not always the brightest thing in a phone-filmed frame (UI bars, text, glare, exposure drift), so try several bone thresholds
+    // and keep the one whose skull-like piece is biggest.
+    const cand = [...new Set([235, 215, 195, 175, 155, Math.round(0.85 * p995)].filter((t) => t >= 120 && t <= 240))];
+    let best = null;
+    for (const thr of cand) { const r = headBoxAt(g, w, h, thr); if (r && (!best || r.size > best.size)) best = r; }
+    return best ? { x0: best.x0, y0: best.y0, x1: best.x1, y1: best.y1, w, h } : null;
   };
+  function headBoxAt(g, w, h, thr) {
+    let m = new Uint8Array(g.length); for (let i = 0; i < g.length; i++) m[i] = g[i] >= thr ? 1 : 0;
+    m = B.dilate(m, w, h, Math.max(1, Math.round(0.008 * w))); // bridge small gaps so a broken skull ring stays one piece
+    const L = B.labelVolume(m, w, h, 1); if (!L.count) return null;
+    // per-component bounding boxes; drop bars/strips/lines (UI chrome, bezels, text rows) and specks
+    const bb = Array.from({ length: L.count + 1 }, () => ({ x0: w, y0: h, x1: -1, y1: -1 }));
+    for (let i = 0; i < g.length; i++) { const k = L.labels[i]; if (!k) continue; const x = i % w, y = (i / w) | 0, q = bb[k]; if (x < q.x0) q.x0 = x; if (x > q.x1) q.x1 = x; if (y < q.y0) q.y0 = y; if (y > q.y1) q.y1 = y; }
+    const ok = new Uint8Array(L.count + 1); let big = 0;
+    for (let k = 1; k <= L.count; k++) {
+      const q = bb[k], cw = q.x1 - q.x0 + 1, ch = q.y1 - q.y0 + 1, asp = cw / ch;
+      if (asp > 2.6 || asp < 0.38 || Math.max(cw, ch) < 0.06 * Math.min(w, h) || (cw > 0.97 * w && ch > 0.97 * h)) continue;
+      ok[k] = 1; if (!big || L.sizes[k] > L.sizes[big]) big = k;
+    }
+    if (!big) return null;
+    let x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (let k = 1; k <= L.count; k++) if (ok[k] && L.sizes[k] >= 0.2 * L.sizes[big]) { const q = bb[k]; if (q.x0 < x0) x0 = q.x0; if (q.x1 > x1) x1 = q.x1; if (q.y0 < y0) y0 = q.y0; if (q.y1 > y1) y1 = q.y1; }
+    const bw = x1 - x0 + 1, bh = y1 - y0 + 1, area = (bw * bh) / (w * h), asp = bw / bh;
+    if (area < 0.008 || area > 0.9 || asp < 0.5 || asp > 2.0) return null;
+    return { x0, y0, x1: x1 + 1, y1: y1 + 1, size: L.sizes[big] };
+  }
   /** Crop box from several frames spread through the video: robust union (10th/90th percentile of the per-frame head boxes) + margin, square. */
   B.autoCropMulti = function (grays, w, h) {
-    const boxes = grays.map((g) => B.headBox(g, w, h)).filter(Boolean), full = { x0: 0, y0: 0, x1: 1, y1: 1, found: false, n: boxes.length };
+    let boxes = grays.map((g) => B.headBox(g, w, h)).filter(Boolean); const full = { x0: 0, y0: 0, x1: 1, y1: 1, found: false, n: boxes.length };
     if (!boxes.length) return full;
+    const ar = (b) => (b.x1 - b.x0) * (b.y1 - b.y0), med = boxes.map(ar).sort((x, y) => x - y)[boxes.length >> 1];
+    boxes = boxes.filter((b) => ar(b) >= 0.4 * med && ar(b) <= 2.5 * med); // a frame that caught only text or a fragment is not evidence of where the head is
     const q = (arr, p) => { const a = arr.slice().sort((x, y) => x - y); return a[Math.min(a.length - 1, Math.max(0, Math.round(p * (a.length - 1))))]; };
-    const lo = boxes.length >= 4 ? 0.1 : 0, hi = boxes.length >= 4 ? 0.9 : 1;
+    const lo = boxes.length >= 6 ? 0.05 : 0, hi = boxes.length >= 6 ? 0.95 : 1; // err on the side of including the whole skull
     const x0 = q(boxes.map((b) => b.x0), lo), y0 = q(boxes.map((b) => b.y0), lo), x1 = q(boxes.map((b) => b.x1), hi), y1 = q(boxes.map((b) => b.y1), hi);
-    const side = Math.max(x1 - x0, y1 - y0) * 1.2, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
-    let a0 = cx - side / 2, b0 = cy - side / 2, a1 = cx + side / 2, b1 = cy + side / 2;
-    if (a0 < 0) { a1 -= a0; a0 = 0; } if (b0 < 0) { b1 -= b0; b0 = 0; }
-    if (a1 > w) { a0 -= a1 - w; a1 = w; } if (b1 > h) { b0 -= b1 - h; b1 = h; }
-    return { x0: Math.max(0, a0) / w, y0: Math.max(0, b0) / h, x1: Math.min(w, a1) / w, y1: Math.min(h, b1) / h, found: true, n: boxes.length };
+    const mg = 0.14 * Math.max(x1 - x0, y1 - y0); // margin on every side (the old square x1.2 clipped wide/landscape heads)
+    return { x0: Math.max(0, x0 - mg) / w, y0: Math.max(0, y0 - mg) / h, x1: Math.min(w, x1 + mg) / w, y1: Math.min(h, y1 + mg) / h, found: true, n: boxes.length };
   };
 
   B.autoCropBox = function (gray, w, h) {
