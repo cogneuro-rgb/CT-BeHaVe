@@ -14,7 +14,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const B = { version: '0.4.2' };
+  const B = { version: '0.4.3' };
 
   /* ------------------------------------------------------------------ basics */
 
@@ -322,6 +322,24 @@
     return { a, b, y0, y1 };
   };
   /** Signed horizontal distance (px, + = image right) of a point from the midline, measured perpendicular to the line. */
+  /** Interhemispheric line found directly: best thin ridge (falx / fissure) along a straight line, searched over offset and tilt inside the cavity. conf = best ridge strength / 90th percentile of all candidates. */
+  B.falx = function(gray,mask,w,h,pxMm){
+  let y0=h,y1=-1,xl=w,xr=-1;for(let y=0;y<h;y++)for(let x=0;x<w;x++)if(mask[y*w+x]){if(y<y0)y0=y;if(y>y1)y1=y;if(x<xl)xl=x;if(x>xr)xr=x;}
+  if(y1-y0<20)return null;const H=y1-y0,W=xr-xl,cx=(xl+xr)/2;
+  const G=B.blur(gray,w,h,1.2),d=Math.max(2,Math.round(3/pxMm));
+  const at=(x,y)=>{const xi=Math.floor(x),f=x-xi,yi=Math.round(y);if(xi<0||xi+1>=w||yi<0||yi>=h)return NaN;return G[yi*w+xi]*(1-f)+G[yi*w+xi+1]*f;};
+  const ys=[];for(let y=Math.round(y0+0.12*H);y<=Math.round(y1-0.12*H);y+=2)ys.push(y);
+  const R=0.22*W,res=[];
+  for(let b=-0.3;b<=0.301;b+=0.02)for(let a0=cx-R;a0<=cx+R;a0+=1){
+    const ym=(y0+y1)/2,a=a0-b*ym;let s=0,n=0;
+    for(const y of ys){const x=a+b*y;if(!mask[y*w+Math.round(x)])continue;const c=at(x,y),l=at(x-d,y),r=at(x+d,y);if(isNaN(c+l+r))continue;s+=c-0.5*(l+r);n++;}
+    if(n>0.6*ys.length)res.push({a,b,s:s/n});}
+  if(!res.length)return null;
+  let best=res[0];for(const r of res)if(Math.abs(r.s)>Math.abs(best.s))best=r;
+  const sc=res.map(r=>Math.abs(r.s)).sort((p,q)=>p-q),med=sc[Math.floor(sc.length/2)],p90=sc[Math.floor(.9*sc.length)];
+  return {a:best.a,b:best.b,s:best.s,conf:Math.abs(best.s)/(p90+1e-6),y0,y1};
+};
+
   B.distFromMidline = function (ml, x, y) { return (x - (ml.a + ml.b * y)) / Math.sqrt(1 + ml.b * ml.b); };
 
   /**
@@ -713,6 +731,8 @@
     if ((m = t.match(/\bW{1,2}\s*[:=]?\s*(\d{2,4})\s*[,;/ ]*\s*(?:W?L|C)\s*[:=]?\s*(-?\d{1,4})/i))) out.win = { W: num(m[1]), L: num(m[2]) };
     else if ((m = t.match(/\bC\s*[:=]?\s*(-?\d{1,4})\s*[,;/ ]*\s*W\s*[:=]?\s*(\d{2,4})/i))) out.win = { W: num(m[2]), L: num(m[1]) };
     if ((m = t.match(/\b(?:im|image|img)\s*[:=#]?\s*(\d+)\s*(?:\/|of)\s*(\d+)/i))) { out.imageNo = +m[1]; out.imageTotal = +m[2]; }
+    if (out.imageNo == null && (m = t.match(/(?:^|[^A-Za-z])(?:I?m|Im|Image|Img)\s*[:=#]\s*(\d{1,4})\b/))) out.imageNo = +m[1]; // viewer corner label "Im:22" (the I is often clipped by a screen recording)
+    if (out.thicknessMm == null && (m = t.match(/\b(?:AXIAL|AX|BRAIN|HEAD|ROUTINE)\b\D{0,14}?(\d+(?:[.,]\d+)?)\s*M{1,2}\b/i))) out.thicknessMm = num(m[1]); // series name e.g. "BRAIN AXIAL 2MM"
     if ((m = t.match(/\bfov\s*[:=]?\s*(\d+(?:[.,]\d+)?)/i))) out.fovMm = num(m[1]);
     return out;
   };
@@ -731,6 +751,13 @@
     }
     if (slopes.length) { const m1 = med(slopes); res.spacingMm = med(slopes.filter((x) => x >= 0.6 * m1 && x <= 1.6 * m1)); }
     if (res.spacingMm != null && !(res.spacingMm > 0.05)) res.spacingMm = null;
+    // Viewer image numbers vs frame index: images advanced per kept frame (a fast scroll skips images). × thickness = effective spacing.
+    const withNo = items.filter((o) => o.info.imageNo != null).sort((a, b) => a.index - b.index), isl = [];
+    for (let i = 0; i < withNo.length; i++) for (let j = i + 1; j < withNo.length; j++) {
+      const di = withNo[j].index - withNo[i].index; if (di > 0) isl.push(Math.abs(withNo[j].info.imageNo - withNo[i].info.imageNo) / di);
+    }
+    if (isl.length) { const m1 = med(isl); res.imgPerFrame = med(isl.filter((x) => x >= 0.6 * m1 && x <= 1.6 * m1)); }
+    if (res.spacingMm == null && res.thicknessMm && res.imgPerFrame >= 0.5 && res.imgPerFrame <= 20) { res.spacingMm = res.thicknessMm * res.imgPerFrame; res.fromImages = true; }
     return res;
   };
 

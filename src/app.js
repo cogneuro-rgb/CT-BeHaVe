@@ -274,9 +274,12 @@
     S._samples = samples.map((q) => ({ t: q.t, sig: q.sig, sharp: q.sharp }));
     const idx = B.selectDistinct(samples, { thr: $('dupAuto').checked ? 'auto' : +$('dupThr').value, maxFrames: 300, norm: true });
     if ($('dupAuto').checked) { $('dupThr').value = idx.thr.toFixed(3); $('dupO').textContent = idx.thr.toFixed(3); }
-    S.frames = idx.map((i) => ({ t: samples[i].t, gray: samples[i].gray }));
-    S.autoStats = { sampled: samples.length, groups: idx.groups, kept: idx.length, thr: idx.thr, capped: idx.capped || 0 };
-    if (idx.length < 4) { S.frames = []; await extractDefault(); S.autoStats = null; toast('Too few distinct slices detected — fell back to evenly spaced frames.'); }
+    // viewer placeholders ("Loading image…" on a black field) are not slices
+    const blank = (g) => { let n = 0; for (let k = 0; k < g.length; k += 7) if (g[k] > 40) n++; return n < 0.004 * (g.length / 7); };
+    const real = idx.filter((i) => !blank(samples[i].gray)); S.droppedBlank = idx.length - real.length;
+    S.frames = real.map((i) => ({ t: samples[i].t, gray: samples[i].gray }));
+    S.autoStats = { sampled: samples.length, groups: idx.groups, kept: real.length, blank: S.droppedBlank, thr: idx.thr, capped: idx.capped || 0 };
+    if (real.length < 4) { S.frames = []; await extractDefault(); S.autoStats = null; toast('Too few distinct slices detected — fell back to evenly spaced frames.'); }
   }
   async function extractDefault() {
     const v = $('video'), n = Math.max(4, Math.min(120, +$('nDefault').value || 24)), ts = B.uniformTimes(v.duration, n);
@@ -363,7 +366,7 @@
     $('btnOcr').disabled = true; $('geoInfo').textContent = 'Starting offline OCR…';
     try {
       const w = await getOcr(), n = S.frames.length;
-      const picks = [...new Set([0, 1, Math.floor(n / 2), Math.floor(n / 2) + 1, n - 2, n - 1].filter((i) => i >= 0 && i < n))].sort((a, b) => a - b);
+      const picks = [...new Set([0, 1, Math.floor(n / 2), Math.floor(n / 2) + 1, n - 2, n - 1, ...[1, 2, 3, 4, 5, 6, 7].map((k) => Math.round((k * (n - 1)) / 8))].filter((i) => i >= 0 && i < n))].sort((a, b) => a - b);
       const items = [];
       for (let k = 0; k < picks.length; k++) {
         $('geoInfo').textContent = `Reading overlay text… ${k + 1}/${picks.length}`;
@@ -372,7 +375,7 @@
       }
       const comb = B.combineOverlay(items); S.ocrInfo = { items, comb };
       const found = [];
-      if (comb.spacingMm) { $('gSpacing').value = +comb.spacingMm.toFixed(2); $('gSeries').value = ''; found.push(`spacing ${fmt(comb.spacingMm, 2)} mm (from slice locations)`); S.geo.src.spacing = 'overlay slice locations'; }
+      if (comb.spacingMm) { $('gSpacing').value = +comb.spacingMm.toFixed(2); $('gSeries').value = ''; found.push(comb.fromImages ? `spacing ${fmt(comb.spacingMm, 2)} mm (= ${comb.thicknessMm} mm thickness × ${fmt(comb.imgPerFrame, 2)} images per kept frame, from image numbers)` : `spacing ${fmt(comb.spacingMm, 2)} mm (from slice locations)`); S.geo.src.spacing = comb.fromImages ? 'overlay image numbers × thickness' : 'overlay slice locations'; }
       else if (comb.thicknessMm) { $('gSpacing').value = comb.thicknessMm; found.push(`thickness ${comb.thicknessMm} mm`); S.geo.src.spacing = 'overlay slice thickness (frames assumed contiguous)'; }
       if (comb.win && comb.win.W) { $('gW').value = comb.win.W; $('gL').value = comb.win.L; found.push(`window W${comb.win.W}/L${comb.win.L}`); S.geo.src.win = 'overlay text'; }
       S.ocrInfo.summary = found.length ? 'OCR found: ' + found.join(', ') : 'OCR found no thickness / location / window text — using the values below';
@@ -550,7 +553,7 @@
   function renderEditPreview() { const t = performance.now(); if (t - prevT < 40) return; prevT = t; S.masks = B.selectionMasks(S.seg, S.sel); applyEdits(); renderViewer(); }
 
   /* ---------- midline shift, IVH suggestion, ICH score ---------- */
-  function midlineOf(z) { if (!S.seg || !S.seg.intra[z].ok) return null; S._ml = S._ml || {}; if (S._ml[z] === undefined) S._ml[z] = B.midline(S.seg.intra[z].mask, S.seg.w, S.seg.h); return S._ml[z]; }
+  function midlineOf(z) { if (!S.seg || !S.seg.intra[z].ok) return null; S._ml = S._ml || {}; if (S._ml[z] === undefined) { const sk = B.midline(S.seg.intra[z].mask, S.seg.w, S.seg.h); let fx = null; try { fx = B.falx(S.stack.slices[z], S.seg.intra[z].mask, S.seg.w, S.seg.h, S.seg.p.pxMm); } catch (e) { /* ignore */ } S._ml[z] = fx && fx.conf >= 2.5 ? Object.assign(fx, { method: 'falx' }) : sk ? Object.assign(sk, { method: 'skull' }) : null; } return S._ml[z]; }
   function computeExtras() {
     if (!S.seg || !S.meas) return;
     S.ivh = B.ivhCandidates(S.seg, S.sel); S.autoShiftR = S.meas.nSlices ? B.autoShift(S.stack, S.seg, S.meas.areasPx) : null;

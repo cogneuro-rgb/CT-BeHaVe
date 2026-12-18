@@ -126,3 +126,8 @@ A phone films the monitor at ~30 frames/s, so each CT slice appears in several f
 
 ### v0.4.2
 The camera frame rate is measured automatically from the video's frame timestamps (short muted playback) and used as the sample rate, capped so a long clip stays under 900 samples. Moving the sample-rate slider switches back to manual.
+
+### v0.4.3
+- **Slice spacing from the viewer's image numbers**: OCR reads the "Im:NN" label and the series name ("BRAIN AXIAL 2MM"); effective spacing = thickness × images advanced per kept frame, so a fast scroll that skips images no longer under-counts the volume.
+- "Loading image…" placeholder frames are dropped (they split the haematoma in 3-D).
+- Midline: the interhemispheric line (falx/fissure) is now found directly as the strongest thin ridge; the skull-centre line is only a fallback.
