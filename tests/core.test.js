@@ -271,5 +271,34 @@ t('midline: line fitted through cavity centres and signed distance', () => {
   assert(B.distFromMidline(ml, 90, 100) < 0, 'left is negative');
 });
 
+t('series header "(81 of 81 images)" gives the series length; combine needs two agreeing reads', () => {
+  assert.strictEqual(B.parseOverlayText('x (81 of 81 images) y').seriesCount, 81);
+  assert.strictEqual(B.parseOverlayText('(3 of 5 images)').seriesCount, undefined, 'tiny counts are ignored');
+  assert.strictEqual(B.parseOverlayText("I'81 Images)").seriesCount, 81, 'garbled OCR of the header still works');
+  const it = (n) => ({ index: 0, info: B.parseOverlayText(n) });
+  assert.strictEqual(B.combineOverlay([it('(81 of 81 images)'), it('(81 of 81 images)'), it('nothing')]).seriesCount, 81);
+  assert.strictEqual(B.combineOverlay([it('(81 of 81 images)'), it('nothing')]).seriesCount, null);
+});
+t('anchorSpacing: images x thickness / kept frames, accepted only when the skull model agrees', () => {
+  const a = B.anchorSpacing(81, 2, 59, 2.9); assert(Math.abs(a.anchor - 2.746) < 0.01 && a.agree && a.spacing > 2.74 && a.spacing < 2.9);
+  const b = B.anchorSpacing(81, 2, 30, 2.9); assert(!b.agree && b.spacing === 2.9, 'disagreement keeps the model value');
+  assert.strictEqual(B.anchorSpacing(5, 2, 59, 2.9), null);
+});
+t('capacityMl: ellipsoid volume in mL', () => { assert(Math.abs(B.capacityMl(132, 166, 127) - 1457) < 3); });
+t('scrollSensitivity: uneven gaps change the volume, even scrolling does not', () => {
+  const n = 20, areas = Array.from({ length: n }, (_, i) => 1000 * Math.exp(-(((i - 10) / 4) ** 2))), even = new Array(n - 1).fill(1), r0 = B.scrollSensitivity(areas, even, 2 * (n - 1));
+  assert(r0.spread < 1e-9);
+  const un = even.map((_, i) => (i > 7 && i < 12 ? 3 : 1)), r1 = B.scrollSensitivity(areas, un, 2 * (n - 1)); assert(r1.spread > 0.2 && r1.weighted > r1.equal);
+});
+t('screenTilt: finds roll and keystone of two straight screen edges', () => {
+  const w = 240, h = 300, g = new Float32Array(w * h).fill(200), top = (x) => 60 + 0.05 * (x - w / 2), bot = (x) => 240 + 0.09 * (x - w / 2);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (y > top(x) && y < bot(x)) g[y * w + x] = 20;
+  const r = B.screenTilt([g, g, g], w, h); assert(r, 'edges found');
+  const ta = Math.atan(0.05) * 180 / Math.PI, tb = Math.atan(0.09) * 180 / Math.PI;
+  assert(Math.abs(r.rollDeg - (ta + tb) / 2) < 0.6 && Math.abs(r.keystoneDeg - (tb - ta)) < 0.6, JSON.stringify(r));
+  assert(r.scaleRatio > 1.02 && r.scaleRatio < 1.12, 'right side taller: ' + r.scaleRatio);
+  const flat = new Float32Array(w * h).fill(120); assert.strictEqual(B.screenTilt([flat, flat, flat], w, h), null);
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

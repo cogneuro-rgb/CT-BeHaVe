@@ -14,7 +14,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const B = { version: '0.6.0' };
+  const B = { version: '0.7.0' };
 
   /* ------------------------------------------------------------------ basics */
 
@@ -930,6 +930,70 @@
     else if (t1 - t0 < 1.1) { coverage = 'partial'; reason = 'the series covers too little of the head height to fit the model'; }
     return { unitMm: c / best.m, u0: best.u0, m: best.m, c, Hexp, W, AP, amax: best.amax, relRmse, tspan: [t0, t1], n: run.length, run: u, coverage, reason };
   };
+
+  /**
+   * Spacing per kept frame from the series length: when the viewer header gives the number of images in the series and the slice
+   * thickness is known, and the video scrolls through the whole series, spacing = images x thickness / kept frames (each kept frame stands for an equal slab of the series).
+   * Combined with the skull-model estimate: agree within 25 % -> weighted mean; otherwise the model is kept and the anchor is flagged.
+   */
+  B.anchorSpacing = function (seriesCount, thicknessMm, nKept, modelMm) {
+    if (!(seriesCount >= 10 && thicknessMm > 0 && nKept >= 10)) return null;
+    const anchor = (seriesCount * thicknessMm) / nKept, r = modelMm > 0 ? anchor / modelMm : NaN;
+    const agree = isFinite(r) && r >= 0.8 && r <= 1.25;
+    return { anchor, ratio: r, agree, spacing: agree ? Math.exp(0.7 * Math.log(anchor) + 0.3 * Math.log(modelMm)) : modelMm };
+  };
+
+  /** Cranial capacity implied by the fitted ellipsoid (mL). Adult CT series: mean about 1375 (women) to 1480 (men), SD about 110 mL. */
+  B.capacityMl = (W, AP, H) => (Math.PI / 6) * W * AP * H / 1000;
+
+  /**
+   * Phone tilt from the long straight near-horizontal edges of the screen (header bar, panel bottom) in full-frame grey images.
+   * Radon-style search over angle and offset on the vertical gradient. Returns { rollDeg, keystoneDeg, scaleRatio } or null.
+   * scaleRatio = vertical scale on the right edge / left edge (1 = no keystone).
+   */
+  B.screenTilt = function (grays, w, h) {
+    const peaks = [];
+    for (const g0 of grays) {
+      const g = B.blur(g0, w, h, 1.5), gy = new Float32Array(w * h);
+      for (let y = 1; y < h - 1; y++) for (let x = 0; x < w; x++) gy[y * w + x] = g[(y + 1) * w + x] - g[(y - 1) * w + x];
+      const angs = []; for (let a = -8; a <= 8.001; a += 0.25) angs.push(a); const best = []; // per angle: accumulate |gy| along the line, keep sign too
+      const acc = angs.map((a) => { const tn = Math.tan((a * Math.PI) / 180), A = new Float32Array(h + 2 * w); const off = w; for (let x = 4; x < w - 4; x += 2) { const dy = tn * (x - w / 2); for (let y = 2; y < h - 2; y += 1) { const y0 = Math.round(y - dy); const k = y0 + off; if (k >= 0 && k < A.length) A[k] += gy[y * w + x]; } } return A; });
+      // lines: strongest positive and negative step at any angle, then the pair (top edge, bottom edge) with the same near sign structure
+      const cand = []; acc.forEach((A, ai) => { for (let k = 0; k < A.length; k++) { const y0 = k - w; if (y0 < 0 || y0 > h) continue; cand.push({ ai, y0, v: A[k] }); } });
+      cand.sort((p, q) => Math.abs(q.v) - Math.abs(p.v)); const lines = [];
+      const straight = (c) => { // a screen edge is a sharp step along most of the width; skull outlines and text are not
+        const tn = Math.tan((angs[c.ai] * Math.PI) / 180), sg = Math.sign(c.v); let hit = 0, tot = 0;
+        for (let x = 4; x < w - 4; x += 2) { const yc = Math.round(c.y0 + tn * (x - w / 2)); let mx = 0; for (let d = -2; d <= 2; d++) { const y = yc + d; if (y > 1 && y < h - 2) mx = Math.max(mx, sg * gy[y * w + x]); } tot++; if (mx > 14) hit++; }
+        return hit / tot >= 0.75; };
+      let tried = 0;
+      for (const c of cand) { if (lines.length >= 2 || ++tried > 600) break; if (lines.every((l) => Math.abs(l.y0 - c.y0) > 0.2 * h) && straight(c)) lines.push(c); }
+      if (lines.length === 2) peaks.push(lines.map((l) => ({ a: angs[l.ai], y0: l.y0, v: l.v })).sort((p, q) => p.y0 - q.y0));
+    }
+    if (peaks.length < 2) return null;
+    const med = (a) => a.slice().sort((x, y) => x - y)[a.length >> 1];
+    const aTop = med(peaks.map((p) => p[0].a)), aBot = med(peaks.map((p) => p[1].a)), y0t = med(peaks.map((p) => p[0].y0)), y0b = med(peaks.map((p) => p[1].y0));
+    const tt = Math.tan((aTop * Math.PI) / 180), tb = Math.tan((aBot * Math.PI) / 180), H0 = y0b + tb * (0 - w / 2) - (y0t + tt * (0 - w / 2)), H1 = y0b + tb * (w / 2) - (y0t + tt * (w / 2));
+    if (!(H0 > 0.2 * h && H1 > 0.2 * h)) return null;
+    return { rollDeg: (aTop + aBot) / 2, keystoneDeg: aBot - aTop, scaleRatio: H1 / H0, n: peaks.length };
+  };
+
+  /** Change between consecutive kept slices (mean abs difference of blurred, normalised thumbnails): a rough proxy for how far the viewer moved. */
+  B.sliceChange = function (slices, w, h) {
+    const T = slices.map((g) => { const k = 64, o = new Float32Array(k * k); for (let y = 0; y < k; y++) for (let x = 0; x < k; x++) o[y * k + x] = g[Math.min(h - 1, (((y + 0.5) * h) / k) | 0) * w + Math.min(w - 1, (((x + 0.5) * w) / k) | 0)]; const b = B.blur(o, k, k, 1.5); let m = 0, s2 = 0; for (let i = 0; i < b.length; i++) m += b[i]; m /= b.length; for (let i = 0; i < b.length; i++) s2 += (b[i] - m) * (b[i] - m); const sd = Math.sqrt(s2 / b.length) || 1; for (let i = 0; i < b.length; i++) b[i] = (b[i] - m) / sd; return b; });
+    const d = []; for (let i = 0; i + 1 < T.length; i++) { let s = 0; for (let j = 0; j < T[i].length; j++) s += Math.abs(T[i][j] - T[i + 1][j]); d.push(s / T[i].length); } return d;
+  };
+
+  /**
+   * How much could the volume change if the viewer scrolled unevenly? Equal spacing per kept frame (what a no-numbers video assumes) versus gaps
+   * weighted by the change between neighbouring slices. On a real 2 mm scroll with known image numbers the equal-spacing volume was 25 % low and the
+   * change-weighted one 13 % low, so this is reported as a sensitivity range, not applied.
+   */
+  B.scrollSensitivity = function (areasMm2, change, totalMm) {
+    const n = areasMm2.length; if (n < 8 || change.length !== n - 1) return null;
+    const vol = (gaps) => { let v = 0; for (let i = 0; i < n; i++) v += areasMm2[i] * (((i > 0 ? gaps[i - 1] : gaps[0]) + (i < n - 1 ? gaps[i] : gaps[n - 2])) / 2); return v / 1000; };
+    const eq = new Array(n - 1).fill(totalMm / (n - 1)), s = change.reduce((a, b) => a + Math.max(b, 1e-3), 0), wt = change.map((c) => (totalMm * Math.max(c, 1e-3)) / s);
+    const ve = vol(eq), vw = vol(wt); return { equal: ve, weighted: vw, spread: Math.abs(vw - ve) / Math.max(ve, vw, 1e-9) };
+  };
   B.STD_THICKNESS = [0.5, 0.625, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 7, 8, 10];
   B.snapThickness = (v) => B.STD_THICKNESS.reduce((b, x) => (Math.abs(Math.log(x / v)) < Math.abs(Math.log(b / v)) ? x : b), B.STD_THICKNESS[0]);
 
@@ -979,13 +1043,15 @@
     if (out.imageNo == null && (m = t.match(/(?:^|[^A-Za-z])(?:I?m|Im|Image|Img)\s*[:=#]\s*(\d{1,4})\b/))) out.imageNo = +m[1]; // viewer corner label "Im:22" (the I is often clipped by a screen recording)
     if (out.thicknessMm == null && (m = t.match(/\b(?:AXIAL|AX|BRAIN|HEAD|ROUTINE)\b\D{0,14}?(\d+(?:[.,]\d+)?)\s*M{1,2}\b/i))) out.thicknessMm = num(m[1]); // series name e.g. "BRAIN AXIAL 2MM"
     if ((m = t.match(/\bfov\s*[:=]?\s*(\d+(?:[.,]\d+)?)/i))) out.fovMm = num(m[1]);
+    if ((m = t.match(/(?:^|[^\d.,])(\d{2,4})\s*images?\b/i)) && +m[1] >= 10) out.seriesCount = +m[1]; // header "(81 of 81 images)" (OCR garbles the rest, but "81 Images)" survives): the series length, whatever image is shown
     return out;
   };
 
   /** Combine per-frame OCR results (ordered like the kept frames, with their frame indices). */
   B.combineOverlay = function (items) {
     const med = (a) => { a = a.filter((x) => isFinite(x)).sort((x, y) => x - y); return a.length ? a[a.length >> 1] : null; };
-    const res = { thicknessMm: med(items.map((o) => o.info.thicknessMm)), win: null, spacingMm: null, frames: items.length };
+    const sc = items.map((o) => o.info.seriesCount).filter((x) => x > 0), scMode = sc.length >= 2 ? sc.slice().sort((a, b) => a - b)[sc.length >> 1] : null; // needs two agreeing reads
+    const res = { thicknessMm: med(items.map((o) => o.info.thicknessMm)), win: null, spacingMm: null, frames: items.length, seriesCount: scMode && sc.filter((x) => x === scMode).length >= 2 ? scMode : null };
     const wins = items.map((o) => o.info.win).filter(Boolean);
     if (wins.length) res.win = { W: med(wins.map((x) => x.W)), L: med(wins.map((x) => x.L)) };
     // Slice locations vs frame index: median of all pairwise slopes, then re-median after dropping slopes far from it.

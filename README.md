@@ -30,9 +30,10 @@ Tips: steady scroll, **one image per step** (arrow keys or a slow wheel) so no i
 - **Skull and cavity** – adaptive bone threshold → intracranial mask. Pixel size is assumed from a 130 mm intracranial width unless you use the ruler or crop width.
 - **Segmentation** – parenchyma histogram peak + dHU (default +10 HU) inside the cavity → 3-D connected components; manual editing on top.
 - **Spacing** – OCR reads the series name ("BRAIN AXIAL 2MM"), the viewer image number on every frame (misreads removed, gaps interpolated, repeats merged, constants such as "81 of 81 images" rejected) and slice locations if printed. Each frame covers half the image gap to each neighbour, so scroll jumps are handled.
+- **Series-length anchor** – with no per-frame image numbers but a header such as "(81 of 81 images)", spacing = images × thickness ÷ kept frames (thickness typed, printed, or the standard value nearest the skull-model estimate). It is used only if the skull model agrees within 25 %.
 - **Skull-model check** – a 3-D ellipsoidal skull model is fitted to the slice outlines (width and length measured, height from head proportions; fit on the area-versus-height profile, so a truncated series or bad frames still work). It implies the spacing: it **confirms** a printed or typed thickness, **warns** if they disagree, and **sets** the spacing when none is known (about ±20 %). The 3D panel shows the head against the model and a profile plot; a preview slider shows how it distorts at other thicknesses.
 - **Measurement** – planimetric volume; ABC/2 (Kothari); midline from the falx ridge stack; ±5 HU sensitivity.
-- **Accuracy checks** – numbering read and monotonic, no image counted twice, haematoma not truncated, no empty frame inside it, volume stable when using only half or thirds of the frames, per-frame vs average spacing, ABC/2 agreement, thickness plausibility, skull shape vs thickness, assumed pixel scale.
+- **Accuracy checks** – cranial capacity of the fitted skull against published adult CT values (1,150–1,750 mL accepted), camera roll and keystone measured from the screen edges (reported, not corrected), a scroll-speed warning when image numbers are missing, numbering read and monotonic, no image counted twice, haematoma not truncated, no empty frame inside it, volume stable when using only half or thirds of the frames, per-frame vs average spacing, ABC/2 agreement, thickness plausibility, skull shape vs thickness, assumed pixel scale.
 
 ## Verification so far
 
@@ -50,6 +51,9 @@ python3 tests/e2e.py /tmp/e2e             # browser test: pip install playwright
 - **No Hounsfield units.** A screen shows a window of the data; non-standard brightness shifts the threshold. Use the manual grey threshold and check every outline.
 - **Scale is assumed** unless you use the ruler or crop width: volume scales with its square (≈ ±10–16 %). Spacing is linear.
 - **Skipped images** cannot be recovered; the viewer often jumps several images per scroll step. The app uses the real gaps, and the 3D panel reports how many images the video contains.
+- **Uneven scrolling** cannot be corrected without image numbers: on a recording with known numbers, equal spacing per kept frame was 25 % low; a change-between-slices proxy was not reliable enough to apply, so it is only reported as a warning.
+- **Phone tilt** is measured, not corrected: the test phone video had 3.9° roll and 1.7 % keystone (below 3 % area error). A steep angle will bias areas.
+- **Repeatability** of the phone video over 9 runs: 54–67 mL (mean about 61, SD about 5), because which frames are kept varies between runs.
 - **Skull-model estimate** is ±20 % (head proportions vary), needs most of the head in the series, and is never allowed to overwrite a printed or typed thickness.
 - **Not handled:** intraventricular blood (included unless you tap it out), extra-axial blood near the skull (cut by the margin), calcified or venous structures touching the clot.
 - Classical image processing, not a trained model.

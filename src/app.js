@@ -215,6 +215,7 @@
       try {
         const smp = (await cropSamples()).filter((s, _, arr) => s.w === arr[0].w && s.h === arr[0].h);
         if (smp.length >= 3) box = B.autoCropMulti(smp.map((s) => s.g), smp[0].w, smp[0].h);
+        if (smp.length >= 3 && S.src && S.src.type === 'video') { try { S.tilt = B.screenTilt([3, 5, 7, 9].filter((i) => i < smp.length).map((i) => smp[i].g), smp[0].w, smp[0].h); } catch (e) { S.tilt = null; } } else S.tilt = null;
       } catch (e) { console.warn(e); }
       if (!box || !box.found) {
         const k = Math.min(1, 320 / p.width), c = document.createElement('canvas'); c.width = Math.round(p.width * k); c.height = Math.round(p.height * k);
@@ -247,7 +248,7 @@
 
   async function extract() {
     if (!S.src) return;
-    $('btnExtract').disabled = true; $('btnCancel').hidden = false; computeWork(); S.frames = []; resetResults(); status('Starting…');
+    $('btnExtract').disabled = true; $('btnCancel').hidden = false; computeWork(); S.frames = []; S.anchorInfo = null; S.seriesCount = null; resetResults(); status('Starting…');
     try {
       if (S.src.type === 'images') await extractImages();
       else if (S.src.type === 'video') {
@@ -370,7 +371,7 @@
     if (!S.meas || !S.seg) return [];
     const n = frameNums(), p = S.seg.p, g = S.geo.resolved || { src: {} };
     const list = B.volumeChecks({ areasMm2: S.meas.areasMm2, nums: n, thickness: S.thickness || null, pitch: S.pitch || null, thickSrc: S.thickSrc || null, pitchSrc: S.pitchSrc || null, spacing: p.spacingMm, volMl: S.meas.volMl, abcMl: S.meas.abc ? S.meas.abc.volMl : null, imgInfo: S.imgInfo, pxAssumed: !!g.src.pxAssumed });
-    const sc = shapeCheck(); if (sc) list.push(sc);
+    for (const f of [shapeCheck, anchorCheck, capacityCheck, tiltCheck, uniformCheck]) { try { const c = f(); if (c) list.push(c); } catch (e) { console.warn(e); } }
     return list;
   }
   function effSpacing() {
@@ -461,6 +462,7 @@
         items.push({ index: picks[k], text: r.data.text, words: wordsOf(r.data), info: B.parseOverlayText(r.data.text) });
       }
       const comb = B.combineOverlay(items); S.ocrInfo = { items, comb };
+      S.seriesCount = comb.seriesCount || null; S.anchorInfo = null;
       // read the image number on EVERY kept frame (small crop around the label found above), then clean outliers
       const mine = S.thickSrc === 'entered by you' ? S.thickness : null; // a thickness typed by the user survives re-running OCR on the same recording
       S.useSpans = false; S.imgInfo = null; S.thickness = mine || comb.thicknessMm || null; S.thickSrc = mine ? 'entered by you' : comb.thicknessMm ? 'overlay text' : null; S.pitch = null; S.pitchSrc = null;
@@ -769,8 +771,23 @@
     S._shape = { seg, key, v }; return v;
   }
   /** Compare the spacing in use with the skull shape; when nothing reliable was printed or typed, adopt the shape-based value. */
+  /** No per-frame image numbers, but the viewer header gives the series length: spacing = images x thickness / kept frames, checked against the skull model. */
+  function anchorStep(v) {
+    if (v.spans || !S.seriesCount || !S.frames.length) return false;
+    const typed = S.thickSrc === 'entered by you' || S.thickSrc === 'overlay text', nK = S.frames.length;
+    const t = typed && S.thickness ? S.thickness : B.snapThickness((v.estimate * nK) / S.seriesCount), a = B.anchorSpacing(S.seriesCount, t, nK, v.estimate);
+    if (!a) return false;
+    S.anchorInfo = Object.assign({ t, inferred: !typed, N: S.seriesCount, n: nK, model: v.estimate }, a);
+    if (!a.agree) return false;
+    const sp = Math.round(a.spacing * 100) / 100; if (Math.abs((+$('gSpacing').value || 0) - sp) < 0.005 && !+$('gSeries').value) return false;
+    $('gSpacing').value = sp; $('gSeries').value = '';
+    if (!typed) { S.thickness = t; S.thickSrc = `inferred: ${S.seriesCount} images in the series, ${nK} kept frames, thickness snapped by the skull model`; }
+    if (S.geo) S.geo.src.spacing = `series length: ${S.seriesCount} images × ${t} mm ÷ ${nK} kept frames (confirmed by the skull model)`;
+    update(); updateGeoInfo(); S.shapeApplied = true; return true;
+  }
   function shapeOptimise() {
     const v = shapeInfo(); if (!v || v.coverage !== 'ok') return v;
+    if (anchorStep(v)) return shapeInfo();
     const ratio = v.factor, fine = ratio >= 0.75 && ratio <= 1.33;
     if (fine && S.thickSrc && /^estimated: /.test(S.thickSrc) && v.spans) { // the head-height guess is circular; the measured head proportions are an independent estimate
       const t = B.snapThickness(v.estimate); if (t !== S.thickness) { S.thickness = t; S.thickSrc = 'estimated from skull shape (about ±20 %)'; $('gSpacing').value = t; if (S.geo) S.geo.src.spacing = 'per-frame: viewer image numbers × thickness estimated from skull shape'; S.shapeApplied = true; update(); updateGeoInfo(); return shapeInfo(); }
@@ -796,6 +813,35 @@
     if (r >= 0.75 && r <= 1.33) return { id: 'shape', status: 'ok', title: 'Skull shape agrees with the slice thickness', text: `${head} They agree within the ±20 % precision of this check.` };
     if (S.shapeApplied && S.thickSrc && /skull shape/.test(S.thickSrc)) return { id: 'shape', status: 'warn', title: 'Slice spacing taken from skull shape', text: `${head} No thickness was printed or typed, so the spacing was set from the skull shape (about ±20 %). Enter the real value if you know it.` };
     return { id: 'shape', status: 'warn', title: 'Skull shape disagrees with the slice thickness', text: `${head} The head would look ${r < 1 ? 'stretched' : 'flattened'} at ${cur}. Check the thickness, whether the series is complete, and the pixel size; the 3D panel shows the effect.` };
+  }
+
+  function anchorCheck() {
+    const a = S.anchorInfo; if (!a || spansNow()) return null; const f = (x) => fmt(x, 2);
+    const base = `The header says the series has ${a.N} images and the thickness is ${a.inferred ? 'taken as ' : ''}${a.t} mm${a.inferred ? ' (the nearest standard value to what the skull model implies)' : ''}; with ${a.n} kept frames that is ${f(a.anchor)} mm per frame if the video scrolls through the whole series. The skull model gives ${f(a.model)} mm.${a.n > a.N ? ` There are more kept frames than images in the series, so some duplicate frames survived; the result is slightly less certain.` : ''}`;
+    return a.agree ? { id: 'anchor', status: 'ok', title: 'Series length confirms the spacing', text: `${base} They agree (within 25 %), so ${f(a.spacing)} mm is used.` }
+      : { id: 'anchor', status: 'warn', title: 'Series length and skull model disagree', text: `${base} They differ by more than 25 %: the video may not cover the whole series, or the thickness is wrong. The skull-model value was kept.` };
+  }
+  function capacityCheck() {
+    const v = shapeInfo(); if (!v || v.coverage !== 'ok') return null;
+    const H = 2 * v.m * v.base, cap = B.capacityMl(v.W, v.AP, H), lo = 1150, hi = 1750;
+    const t = `The fitted skull (${fmt(v.W / 10, 1)} × ${fmt(v.AP / 10, 1)} × ${fmt(H / 10, 1)} cm) encloses about ${Math.round(cap / 10) * 10} mL. Adult head CT series give a cranial capacity of about 1,375 mL (women) to 1,480 mL (men), SD about 110 mL (Alshamrani 2023, 488 CTs).`;
+    if (cap >= lo && cap <= hi) return { id: 'capacity', status: 'ok', title: 'Skull capacity is plausible', text: `${t} This one is inside the plausible range, so pixel size and slice spacing are not obviously wrong.` };
+    return { id: 'capacity', status: 'warn', title: 'Skull capacity looks implausible', text: `${t} This one is outside ${lo}–${hi} mL: the pixel size (volume scales with its square), the spacing, or the cropped frame may be off. Check the ruler / crop width.` };
+  }
+  function tiltCheck() {
+    const t = S.tilt; if (!t || !S.src || S.src.type !== 'video') return null; const ks = Math.abs(t.scaleRatio - 1) * 100;
+    const txt = `Screen edges in the video: rolled ${fmt(t.rollDeg, 1)}° (no effect on volume) and keystone ${fmt(ks, 1)} % (vertical scale differs by that much between the left and right sides).`;
+    if (ks < 3 && Math.abs(t.rollDeg) < 15) return { id: 'tilt', status: 'ok', title: 'Camera angle is acceptable', text: `${txt} The resulting area error is below about ${fmt(Math.max(1, 2 * ks), 0)} %, so no perspective correction is applied.` };
+    return { id: 'tilt', status: 'warn', title: 'Camera was at a steep angle', text: `${txt} Areas are not corrected for perspective: film the monitor straight on, or expect up to about ${fmt(2 * ks, 0)} % area error.` };
+  }
+  function uniformCheck() {
+    if (!S.meas || !S.stack || spansNow() || S.frames.length < 8) return null;
+    if (!S._chg || S._chg.stack !== S.stack) S._chg = { stack: S.stack, d: B.sliceChange(S.stack.slices, S.stack.w, S.stack.h) };
+    const n = S.frames.length, sn = B.scrollSensitivity(S.meas.areasMm2, S._chg.d, effSpacing() * n); if (!sn) return null;
+    const txt = `No image numbers were readable, so every kept frame is assumed to be the same distance apart (${fmt(sn.equal, 0)} mL). A rough proxy that weights the gaps by the change between neighbouring slices gives ${fmt(sn.weighted, 0)} mL, ${fmt(100 * sn.spread, 0)} % different.`;
+    const note = ' That proxy is itself unreliable (on test footage it was off by about 20 %), so this is a warning about uncertainty, not a correction. On a recording with known image numbers, equal spacing came out 25 % low because the scroll was fastest around the clot; on another video it was right.';
+    if (sn.spread < 0.12) return { id: 'uniform', status: 'ok', title: 'Result is insensitive to uneven scrolling', text: txt };
+    return { id: 'uniform', status: 'warn', title: 'Scroll speed cannot be checked: allow about ±25 %', text: txt + note + ' Scroll one image per step, or use a viewer that shows the image number.' };
   }
 
   /* ------------------------------------------------------------------- 3-D head shape (visual check of slice thickness) */
