@@ -152,6 +152,13 @@ t('headCloud: zpos places frames at true positions and fillPitch interpolates sk
   assert.strictEqual(zs.size, 3, 'three captured levels'); let fill = 0; for (let k = 3; k < c.pts.length; k += 4) if (c.pts[k] === 2) fill++;
   assert.ok(fill > 50, 'skipped images filled between 1 and 4: ' + fill); assert.ok(Math.abs(c.dims.hMm - 6.5) < 0.01, 'height from true positions ' + c.dims.hMm);
 });
+t('shapeVerdict: right spacing gives factor ~1, doubled spacing ~0.5, truncated series is not judged', () => {
+  const areas = [10, 40, 80, 100, 100, 90, 80, 60, 40, 15], d1 = { wMm: 131, apMm: 166, hMm: 123 }, d2 = { wMm: 131, apMm: 166, hMm: 246 };
+  const a = B.shapeVerdict(d1, areas), b = B.shapeVerdict(d2, areas);
+  assert.ok(a.coverage === 'full' && Math.abs(a.factor - 1) < 0.08, JSON.stringify(a)); assert.ok(Math.abs(b.factor - 0.5) < 0.05, 'doubled');
+  assert.strictEqual(B.shapeVerdict(d1, [60, 80, 90, 100, 100, 95, 90, 85, 80, 78]).coverage, 'partial');
+  assert.strictEqual(B.snapThickness(1.8), 2); assert.strictEqual(B.snapThickness(4.4), 4);
+});
 t('autoCropBox finds the CT image on a 16:9 screen', () => {
   const ph = makePhantom({ nSlices: 1 }), W = 320, H = 180, scr = new Uint8Array(W * H);
   const s = 150, ox = 130, oy = 15; // 150-px square placed right of centre

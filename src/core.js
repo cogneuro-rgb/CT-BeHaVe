@@ -14,7 +14,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const B = { version: '0.5.6' };
+  const B = { version: '0.5.7' };
 
   /* ------------------------------------------------------------------ basics */
 
@@ -862,10 +862,12 @@
     const ring = (m) => { const e = B.erode(m, w, h, 1), out = []; for (let k = 0; k < m.length; k++) if (m[k] && !e[k]) out.push(k); return out; };
     const rings = intraMasks.map((m) => (m ? ring(m) : null)), hr = hemaMasks ? hemaMasks.map((m) => (m ? ring(m) : null)) : [];
     let tot = 0; rings.forEach((r) => { if (r) tot += r.length; });
-    const step = Math.max(1, Math.ceil(tot / maxPts)), pts = []; let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9, z0 = 1e9, z1 = -1e9;
+    const step = Math.max(1, Math.ceil(tot / maxPts)), pts = []; let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9, z0 = 1e9, z1 = -1e9, wF = 0, apF = 0;
     for (let i = 0; i < nF; i++) {
       const r = rings[i]; if (!r || !r.length) continue;
-      for (let j = 0; j < r.length; j++) { const x = (r[j] % w) * pxMm, y = ((r[j] / w) | 0) * pxMm; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      let fx0 = 1e9, fx1 = -1e9, fy0 = 1e9, fy1 = -1e9;
+      for (let j = 0; j < r.length; j++) { const x = (r[j] % w) * pxMm, y = ((r[j] / w) | 0) * pxMm; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; if (x < fx0) fx0 = x; if (x > fx1) fx1 = x; if (y < fy0) fy0 = y; if (y > fy1) fy1 = y; }
+      wF = Math.max(wF, fx1 - fx0); apF = Math.max(apF, fy1 - fy0); // a hand-held camera drifts, so the union of all frames over-states the head; the widest single frame does not
       if (zc[i] - half[i] < z0) z0 = zc[i] - half[i]; if (zc[i] + half[i] > z1) z1 = zc[i] + half[i];
       for (let j = (i % step); j < r.length; j += step) pts.push((r[j] % w) * pxMm, ((r[j] / w) | 0) * pxMm, zc[i], 0);
     }
@@ -884,8 +886,23 @@
     const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, cz = (z0 + z1) / 2;
     for (let i = 0; i < nF; i++) { const r = hr[i]; if (!r) continue; for (let j = 0; j < r.length; j += Math.max(1, Math.ceil(r.length / 400))) pts.push((r[j] % w) * pxMm, ((r[j] / w) | 0) * pxMm, zc[i], 1); }
     const a = Float32Array.from(pts); for (let k = 0; k < a.length; k += 4) { a[k] -= cx; a[k + 1] -= cy; a[k + 2] -= cz; }
-    return { pts: a, n: a.length / 4, dims: { wMm: x1 - x0, apMm: y1 - y0, hMm: z1 - z0 }, zs: zc };
+    return { pts: a, n: a.length / 4, dims: { wMm: x1 - x0, apMm: y1 - y0, hMm: z1 - z0, wFrame: wF, apFrame: apF }, zs: zc };
   };
+
+  /**
+   * Skull-shape check of the slice spacing. dims = B.headCloud(...).dims at the spacing in use; okAreas = intracranial areas of the usable frames in z order.
+   * A whole adult intracranial cavity is about 14 x 17 x 12-13 cm, so the height expected from the measured width and length is
+   * 0.5 x (0.91 W + 0.75 AP). factor = expected / measured height: multiply the spacing by it to make the head proportionate. Only meaningful
+   * when the series spans the whole cavity (both end slices taper to a small area); otherwise coverage = 'partial' and nothing should be changed.
+   */
+  B.shapeVerdict = function (dims, okAreas) {
+    if (!dims || !okAreas || okAreas.length < 10) return { coverage: 'partial', reason: 'too few slices with a skull outline' };
+    const mx = Math.max(...okAreas), a0 = okAreas[0] / mx, a1 = okAreas[okAreas.length - 1] / mx, expH = 0.5 * (0.91 * (dims.wFrame || dims.wMm) + 0.75 * (dims.apFrame || dims.apMm));
+    const full = a0 <= 0.5 && a1 <= 0.5;
+    return { coverage: full ? 'full' : 'partial', reason: full ? '' : 'an end slice is still large, so the series probably stops inside the cavity', expH, factor: expH / dims.hMm, ends: [a0, a1], dims };
+  };
+  B.STD_THICKNESS = [0.5, 0.625, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 7, 8, 10];
+  B.snapThickness = (v) => B.STD_THICKNESS.reduce((b, x) => (Math.abs(Math.log(x / v)) < Math.abs(Math.log(b / v)) ? x : b), B.STD_THICKNESS[0]);
 
   B.autoCropBox = function (gray, w, h) {
     const g = B.blur(gray, w, h, 1);

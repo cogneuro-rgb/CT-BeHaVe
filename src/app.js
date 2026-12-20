@@ -369,7 +369,9 @@
   function checksNow() {
     if (!S.meas || !S.seg) return [];
     const n = frameNums(), p = S.seg.p, g = S.geo.resolved || { src: {} };
-    return B.volumeChecks({ areasMm2: S.meas.areasMm2, nums: n, thickness: S.thickness || null, pitch: S.pitch || null, thickSrc: S.thickSrc || null, pitchSrc: S.pitchSrc || null, spacing: p.spacingMm, volMl: S.meas.volMl, abcMl: S.meas.abc ? S.meas.abc.volMl : null, imgInfo: S.imgInfo, pxAssumed: !!g.src.pxAssumed });
+    const list = B.volumeChecks({ areasMm2: S.meas.areasMm2, nums: n, thickness: S.thickness || null, pitch: S.pitch || null, thickSrc: S.thickSrc || null, pitchSrc: S.pitchSrc || null, spacing: p.spacingMm, volMl: S.meas.volMl, abcMl: S.meas.abc ? S.meas.abc.volMl : null, imgInfo: S.imgInfo, pxAssumed: !!g.src.pxAssumed });
+    const sc = shapeCheck(); if (sc) list.push(sc);
+    return list;
   }
   function effSpacing() {
     const sp0 = spansNow(); if (sp0) return sp0.reduce((s, x) => s + x, 0) / sp0.length;
@@ -745,6 +747,48 @@
     return `<details class="checks" ${bad ? 'open' : ''}><summary><b>Accuracy checks</b> — ${cs.filter((c) => c.status === 'ok').length} passed${bad ? `, <span class="cw">${bad} to look at</span>` : ''}</summary><ul>${cs.map((c) => `<li class="chk ${c.status}"><span>${CHK_ICON[c.status]}</span><div><b>${c.title}.</b> ${c.text}</div></li>`).join('')}</ul></details>`;
   }
 
+  /* ------------------------------------------------------------------- skull-shape audit of the slice spacing */
+  function shapeInfo() {
+    if (!S.seg) return null;
+    const key = [S.frames.length, S.thickness, S.pitch, spansNow() ? 1 : 0, +$('gSpacing').value, +$('gSeries').value || 0].join('|');
+    if (S._shape && S._shape.seg === S.seg && S._shape.key === key) return S._shape.v;
+    const seg = S.seg, intra = seg.intra.map((o) => (o && o.ok ? o.mask : null)), sp = spansNow(), nums = sp ? frameNums() : null, base = sp ? pitchNow() : effSpacing();
+    const zpos = nums ? nums.map((n) => (n - nums[0]) * base) : null;
+    const c = B.headCloud(intra, null, seg.w, seg.h, seg.p.pxMm, sp, effSpacing(), 2000, zpos, 0);
+    let v = null;
+    if (c.dims) { const areas = []; intra.forEach((m) => { if (m) { let a = 0; for (let i = 0; i < m.length; i++) a += m[i]; areas.push(a); } }); v = B.shapeVerdict(c.dims, areas); v.base = base; v.estimate = base * (v.factor || 1); v.spans = !!sp; }
+    S._shape = { seg, key, v }; return v;
+  }
+  /** Compare the spacing in use with the skull shape; when nothing reliable was printed or typed, adopt the shape-based value. */
+  function shapeOptimise() {
+    const v = shapeInfo(); if (!v || v.coverage !== 'full') return v;
+    const ratio = v.factor, fine = ratio >= 0.75 && ratio <= 1.33;
+    if (fine && S.thickSrc && /^estimated: /.test(S.thickSrc) && v.spans) { // the head-height guess is circular; the measured head proportions are an independent estimate
+      const t = B.snapThickness(v.estimate); if (t !== S.thickness) { S.thickness = t; S.thickSrc = 'estimated from skull shape (about ±20 %)'; $('gSpacing').value = t; if (S.geo) S.geo.src.spacing = 'per-frame: viewer image numbers × thickness estimated from skull shape'; S.shapeApplied = true; update(); updateGeoInfo(); return shapeInfo(); }
+    }
+    if (fine) return v;
+    if (S.thickSrc === 'entered by you' || (S.pitch && S.pitchSrc)) return v; // typed or location-derived values are not overridden
+    const printed = S.thickSrc === 'overlay text';
+    if (printed) return v; // printed thickness that disagrees with the skull: keep it, but flag it (see checks)
+    if (v.spans) { // image numbers known, thickness only guessed (or absent): take the shape-based thickness
+      const t = B.snapThickness(v.estimate); S.thickness = t; S.thickSrc = 'estimated from skull shape (about ±20 %)'; $('gSpacing').value = t;
+      if (S.geo) S.geo.src.spacing = 'per-frame: viewer image numbers × thickness estimated from skull shape';
+    } else { // no image numbers: effective spacing per kept frame from the head height
+      const e = Math.round(v.estimate * 10) / 10; $('gSpacing').value = e; $('gSeries').value = '';
+      S.thickness = e; S.thickSrc = 'estimated from skull shape: spacing per kept frame (about ±20 %)'; if (S.geo) S.geo.src.spacing = 'estimated from skull shape (spacing per kept frame, about ±20 %)';
+    }
+    update(); updateGeoInfo(); S.shapeApplied = true; return shapeInfo();
+  }
+  function shapeCheck() {
+    const v = shapeInfo(); if (!v) return null;
+    if (v.coverage !== 'full') return { id: 'shape', status: 'na', title: 'Skull shape vs slice thickness', text: `Cannot be judged: ${v.reason}.` };
+    const r = v.factor, f = (x) => fmt(x, 2), cur = f(v.base), est = f(v.estimate), dm = v.dims;
+    const head = `Head rebuilt at ${cur} mm measures ${fmt((dm.wFrame || dm.wMm) / 10, 1)} × ${fmt((dm.apFrame || dm.apMm) / 10, 1)} × ${fmt(dm.hMm / 10, 1)} cm; the height expected from its width and length is ${fmt(v.expH / 10, 1)} cm.`;
+    if (r >= 0.75 && r <= 1.33) return { id: 'shape', status: 'ok', title: 'Skull shape agrees with the slice thickness', text: `${head} Proportions are head-like, so ${cur} mm is consistent (shape suggests ${est} mm, about ±20 %).` };
+    if (S.shapeApplied && S.thickSrc && /skull shape/.test(S.thickSrc)) return { id: 'shape', status: 'warn', title: 'Slice thickness taken from skull shape', text: `${head} No thickness was printed or entered, so it was set from the skull shape (about ±20 %). Enter the real value if you know it.` };
+    return { id: 'shape', status: 'warn', title: 'Skull shape disagrees with the slice thickness', text: `${head} That suggests about ${est} mm instead of ${cur} mm (${r < 1 ? 'the head looks stretched' : 'the head looks flattened'}). Check the thickness (or whether the series is complete or the pixel size is right); the 3D panel shows the effect.` };
+  }
+
   /* ------------------------------------------------------------------- 3-D head shape (visual check of slice thickness) */
   const H3 = { yaw: 0.6, pitch: 0.35, t: null, cloud: null, key: '' };
   function h3Thickness() { return S.thickness || +$('gSpacing').value || effSpacing(); }
@@ -784,8 +828,9 @@
     else if (ratio < 0.55) verdict = 'Flattened compared with a typical head: the slice thickness may be too small (or the series is incomplete).';
     else if (ratio > 0.98) verdict = 'Taller than a typical head: the slice thickness may be too large.';
     else verdict = 'Proportions are head-like (height/length ' + fmt(ratio, 2) + '; typical 0.6–0.9 for a whole cavity).';
+    const sv = shapeInfo(), shTxt = sv && sv.coverage === 'full' ? ` Automatic skull-shape estimate: ${fmt(sv.estimate, 1)} mm (about ±20 %).` : '';
     const cv = H3.cov, covTxt = cv ? ` Video shows ${cv.frames} of images ${fmt(cv.first, 0)}–${fmt(cv.last, 0)} (${fmt((100 * cv.frames) / (cv.last - cv.first + 1), 0)} %); the viewer skipped up to ${fmt(cv.gmax - 1, 0)} image(s) in a row (about ${fmt((cv.gmax - 1) * H3.t, 0)} mm). Each captured slice is drawn at its true position; faint dots are the skipped images, filled by interpolation for display only.` : '';
-    $('h3dInfo').textContent = `Preview ${fmt(H3.t, 1)} mm${Math.abs(H3.t - cur) > 0.01 ? ' (report uses ' + fmt(cur, 2) + ' mm)' : ' = thickness used in the report'}. Intracranial cavity ${fmt(d.wMm / 10, 1)} × ${fmt(d.apMm / 10, 1)} × ${fmt(d.hMm / 10, 1)} cm. ${verdict} Anatomy varies about ±15 %, and slices above or below the cavity are not counted, so treat this as a sanity check, not a measurement.${covTxt}`;
+    $('h3dInfo').textContent = `Preview ${fmt(H3.t, 1)} mm${Math.abs(H3.t - cur) > 0.01 ? ' (report uses ' + fmt(cur, 2) + ' mm)' : ' = thickness used in the report'}. Intracranial cavity ${fmt(d.wMm / 10, 1)} × ${fmt(d.apMm / 10, 1)} × ${fmt(d.hMm / 10, 1)} cm. ${verdict} Anatomy varies about ±15 %, and slices above or below the cavity are not counted, so treat this as a sanity check, not a measurement.${shTxt}${covTxt}`;
   }
   function initHead3d() {
     const box = $('head3d'), c = $('h3dCanvas'); if (!box) return;
@@ -939,7 +984,7 @@
       await autoCrop(true); computeWork();
       if (S.src.type === 'live') { if (S.frames.length < 2) { toast('Capture at least 2 slices first.'); $('btnDefault').disabled = false; return; } }
       else await extract();
-      if (S.frames.length >= 2) { await segment(); $('s5').scrollIntoView({ behavior: 'smooth' }); }
+      if (S.frames.length >= 2) { await segment(); try { S.shapeApplied = false; shapeOptimise(); } catch (e) { console.warn('shape check', e); } $('s5').scrollIntoView({ behavior: 'smooth' }); }
     } finally { $('btnDefault').disabled = false; }
   }
 
