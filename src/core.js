@@ -14,7 +14,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const B = { version: '0.5.7' };
+  const B = { version: '0.6.0' };
 
   /* ------------------------------------------------------------------ basics */
 
@@ -856,20 +856,28 @@
    * shape interpolation (signed distance) between neighbouring captured frames: display only. Coordinates centred.
    * Returns { pts: Float32Array [x,y,z,type]*n, n, dims:{wMm,apMm,hMm}, zs }.
    */
-  B.headCloud = function (intraMasks, hemaMasks, w, h, pxMm, spans, spacing, maxPts, zpos, fillPitch) {
+  B.headCloud = function (intraMasks, hemaMasks, w, h, pxMm, spans, spacing, maxPts, zpos, fillPitch, stabilise) {
     maxPts = maxPts || 36000; const nF = intraMasks.length, zc = new Float64Array(nF), half = new Float64Array(nF);
     let acc = 0; for (let i = 0; i < nF; i++) { const sp = spans && spans[i] > 0 ? spans[i] : spacing; half[i] = sp / 2; zc[i] = zpos && isFinite(zpos[i]) ? zpos[i] : acc + sp / 2; acc += sp; }
     const ring = (m) => { const e = B.erode(m, w, h, 1), out = []; for (let k = 0; k < m.length; k++) if (m[k] && !e[k]) out.push(k); return out; };
     const rings = intraMasks.map((m) => (m ? ring(m) : null)), hr = hemaMasks ? hemaMasks.map((m) => (m ? ring(m) : null)) : [];
+    // hand-held footage drifts from slice to slice: remove the fast jitter of each outline's box centre (a running median keeps the slow, real trend)
+    const shx = new Float64Array(nF), shy = new Float64Array(nF);
+    if (stabilise) {
+      const cx = [], cy = [], at = [];
+      for (let i = 0; i < nF; i++) { const r = rings[i]; if (!r || !r.length) continue; let a0 = 1e9, a1 = -1, b0 = 1e9, b1 = -1; for (let j = 0; j < r.length; j++) { const x = r[j] % w, y = (r[j] / w) | 0; if (x < a0) a0 = x; if (x > a1) a1 = x; if (y < b0) b0 = y; if (y > b1) b1 = y; } cx.push((a0 + a1) / 2); cy.push((b0 + b1) / 2); at.push(i); }
+      const med = (arr, k) => { const lo = Math.max(0, k - 5), hi = Math.min(arr.length, k + 6), t = arr.slice(lo, hi).sort((p, q) => p - q); return t[t.length >> 1]; };
+      at.forEach((i, k) => { shx[i] = med(cx, k) - cx[k]; shy[i] = med(cy, k) - cy[k]; });
+    }
     let tot = 0; rings.forEach((r) => { if (r) tot += r.length; });
     const step = Math.max(1, Math.ceil(tot / maxPts)), pts = []; let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9, z0 = 1e9, z1 = -1e9, wF = 0, apF = 0;
     for (let i = 0; i < nF; i++) {
       const r = rings[i]; if (!r || !r.length) continue;
       let fx0 = 1e9, fx1 = -1e9, fy0 = 1e9, fy1 = -1e9;
-      for (let j = 0; j < r.length; j++) { const x = (r[j] % w) * pxMm, y = ((r[j] / w) | 0) * pxMm; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; if (x < fx0) fx0 = x; if (x > fx1) fx1 = x; if (y < fy0) fy0 = y; if (y > fy1) fy1 = y; }
+      for (let j = 0; j < r.length; j++) { const x = ((r[j] % w) + shx[i]) * pxMm, y = (((r[j] / w) | 0) + shy[i]) * pxMm; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; if (x < fx0) fx0 = x; if (x > fx1) fx1 = x; if (y < fy0) fy0 = y; if (y > fy1) fy1 = y; }
       wF = Math.max(wF, fx1 - fx0); apF = Math.max(apF, fy1 - fy0); // a hand-held camera drifts, so the union of all frames over-states the head; the widest single frame does not
       if (zc[i] - half[i] < z0) z0 = zc[i] - half[i]; if (zc[i] + half[i] > z1) z1 = zc[i] + half[i];
-      for (let j = (i % step); j < r.length; j += step) pts.push((r[j] % w) * pxMm, ((r[j] / w) | 0) * pxMm, zc[i], 0);
+      for (let j = (i % step); j < r.length; j += step) pts.push(((r[j] % w) + shx[i]) * pxMm, (((r[j] / w) | 0) + shy[i]) * pxMm, zc[i], 0);
     }
     if (x1 < x0) return { pts: new Float32Array(0), n: 0, dims: null, zs: zc };
     if (fillPitch > 0) { // fill the images the video never showed, between two usable frames
@@ -884,22 +892,43 @@
       }
     }
     const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, cz = (z0 + z1) / 2;
-    for (let i = 0; i < nF; i++) { const r = hr[i]; if (!r) continue; for (let j = 0; j < r.length; j += Math.max(1, Math.ceil(r.length / 400))) pts.push((r[j] % w) * pxMm, ((r[j] / w) | 0) * pxMm, zc[i], 1); }
+    for (let i = 0; i < nF; i++) { const r = hr[i]; if (!r) continue; for (let j = 0; j < r.length; j += Math.max(1, Math.ceil(r.length / 400))) pts.push(((r[j] % w) + shx[i]) * pxMm, (((r[j] / w) | 0) + shy[i]) * pxMm, zc[i], 1); }
     const a = Float32Array.from(pts); for (let k = 0; k < a.length; k += 4) { a[k] -= cx; a[k + 1] -= cy; a[k + 2] -= cz; }
     return { pts: a, n: a.length / 4, dims: { wMm: x1 - x0, apMm: y1 - y0, hMm: z1 - z0, wFrame: wF, apFrame: apF }, zs: zc };
   };
 
   /**
-   * Skull-shape check of the slice spacing. dims = B.headCloud(...).dims at the spacing in use; okAreas = intracranial areas of the usable frames in z order.
-   * A whole adult intracranial cavity is about 14 x 17 x 12-13 cm, so the height expected from the measured width and length is
-   * 0.5 x (0.91 W + 0.75 AP). factor = expected / measured height: multiply the spacing by it to make the head proportionate. Only meaningful
-   * when the series spans the whole cavity (both end slices taper to a small area); otherwise coverage = 'partial' and nothing should be changed.
+   * Fit a 3-D skull model to the stack of intracranial cross-sections and return the spacing it implies.
+   * Model: an ellipsoidal cavity with semi-axes (W/2, AP/2, c), whose axial cross-section area is A(u) = Amax * max(0, 1 - ((u - u0)/m)^2).
+   * W and AP are measured on the slices (95th percentile of the per-slice extents), c = half the height expected for a whole adult cavity
+   * (about 14 x 17 x 12-13 cm: height = 0.5 * (0.91 W + 0.75 AP)). The slices only give position in units u (frame index, or viewer image
+   * number); (u0, m) are fitted by least squares on sqrt(area), so a truncated series, a missing skull base or a few bad frames still fit.
+   * The spacing per unit is c / m (mm). frames: [{u, area (px^2), w, ap (mm)}] for slices with a usable skull outline.
+   * Returns null if the fit is not usable, else { unitMm, u0, m, c, Hexp, W, AP, amax, relRmse, tspan:[t0,t1], n, run, coverage:'ok'|'partial', reason }.
    */
-  B.shapeVerdict = function (dims, okAreas) {
-    if (!dims || !okAreas || okAreas.length < 10) return { coverage: 'partial', reason: 'too few slices with a skull outline' };
-    const mx = Math.max(...okAreas), a0 = okAreas[0] / mx, a1 = okAreas[okAreas.length - 1] / mx, expH = 0.5 * (0.91 * (dims.wFrame || dims.wMm) + 0.75 * (dims.apFrame || dims.apMm));
-    const full = a0 <= 0.5 && a1 <= 0.5;
-    return { coverage: full ? 'full' : 'partial', reason: full ? '' : 'an end slice is still large, so the series probably stops inside the cavity', expH, factor: expH / dims.hMm, ends: [a0, a1], dims };
+  B.fitSkull = function (frames) {
+    const f = frames.filter((x) => x.area > 0 && isFinite(x.u)).sort((x, y) => x.u - y.u); if (f.length < 10) return null;
+    const steps = []; for (let i = 1; i < f.length; i++) steps.push(f[i].u - f[i - 1].u); steps.sort((x, y) => x - y);
+    const gapMax = 4 * Math.max(0.5, steps[steps.length >> 1] || 1), runs = []; let cur = [f[0]];
+    for (let i = 1; i < f.length; i++) { if (f[i].u - f[i - 1].u <= gapMax) cur.push(f[i]); else { runs.push(cur); cur = [f[i]]; } } runs.push(cur);
+    const run = runs.reduce((b, r) => (r.length > b.length ? r : b), runs[0]); if (run.length < 10) return null; // isolated frames with a skull-like outline (face, scanner table) are not the head
+    const q = (arr, p) => { const a = arr.slice().sort((x, y) => x - y); return a[Math.min(a.length - 1, Math.round(p * (a.length - 1)))]; };
+    const W = q(run.map((x) => x.w), 0.95), AP = q(run.map((x) => x.ap), 0.95), Hexp = 0.5 * (0.91 * W + 0.75 * AP), c = Hexp / 2;
+    const u = run.map((x) => x.u), sa = run.map((x) => Math.sqrt(x.area)), span = Math.max(1e-6, u[u.length - 1] - u[0]); let best = null;
+    for (let i0 = 0; i0 <= 160; i0++) {
+      const u0 = u[0] + (span * i0) / 160;
+      for (let k = 0; k <= 200; k++) {
+        const m = span * (0.45 + (1.2 * k) / 200); let sgsa = 0, sgsg = 0; const g = new Float64Array(u.length);
+        for (let j = 0; j < u.length; j++) { const t = (u[j] - u0) / m, v = 1 - t * t; g[j] = v > 0 ? Math.sqrt(v) : 0; sgsa += g[j] * sa[j]; sgsg += g[j] * g[j]; }
+        if (sgsg < 1e-9) continue; const kk = sgsa / sgsg; let r = 0; for (let j = 0; j < u.length; j++) { const d = sa[j] - kk * g[j]; r += d * d; }
+        if (!best || r < best.r) best = { r, u0, m, amax: kk * kk };
+      }
+    }
+    const relRmse = Math.sqrt(best.r / u.length) / Math.sqrt(best.amax), t0 = (u[0] - best.u0) / best.m, t1 = (u[u.length - 1] - best.u0) / best.m;
+    let coverage = 'ok', reason = '';
+    if (relRmse > 0.12) { coverage = 'partial'; reason = 'the slice areas do not follow a head-shaped profile (fit error ' + Math.round(relRmse * 100) + ' %)'; }
+    else if (t1 - t0 < 1.1) { coverage = 'partial'; reason = 'the series covers too little of the head height to fit the model'; }
+    return { unitMm: c / best.m, u0: best.u0, m: best.m, c, Hexp, W, AP, amax: best.amax, relRmse, tspan: [t0, t1], n: run.length, run: u, coverage, reason };
   };
   B.STD_THICKNESS = [0.5, 0.625, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 7, 8, 10];
   B.snapThickness = (v) => B.STD_THICKNESS.reduce((b, x) => (Math.abs(Math.log(x / v)) < Math.abs(Math.log(b / v)) ? x : b), B.STD_THICKNESS[0]);

@@ -430,7 +430,12 @@
         const r = await w.recognize(cc), m = /(\d{1,4})/.exec((r.data.text || '').trim()); raw[i] = m ? +m[1] : null;
       }
     } finally { await w.setParameters({ tessedit_pageseg_mode: '11', tessedit_char_whitelist: '' }); }
-    if (S.frames !== framesRef) return; S.rawNos = raw; const cl = B.cleanImageNumbers(raw);
+    if (S.frames !== framesRef) return; S.rawNos = raw;
+    { // sanity gate: a real series number changes from frame to frame. A constant such as "(81 of 81 images)" read on most frames, or reads on only a few frames, is not per-frame numbering.
+      const vals = raw.filter((v) => v != null), cnt = {}; vals.forEach((v) => (cnt[v] = (cnt[v] || 0) + 1));
+      const top = Math.max(0, ...Object.values(cnt)); if (vals.length < 0.5 * raw.length || top > Math.max(5, 0.2 * vals.length)) { S.imgInfo = null; S.noNumbersWhy = vals.length < 0.5 * raw.length ? 'image numbers could be read on fewer than half of the frames' : 'the same number was read on most frames (probably a total such as "81 of 81 images", not a per-frame number)'; return; }
+    }
+    const cl = B.cleanImageNumbers(raw);
     const gaps = cl.ok ? cl.nums.slice(1).map((v, i) => Math.abs(v - cl.nums[i])).sort((x, y) => x - y) : [], medGap = gaps.length ? gaps[gaps.length >> 1] : 0;
     if (cl.ok && cl.dropped.length <= 0.3 * cl.read && medGap <= 25) {
       { const L = items.filter((it) => it.info.locMm != null && cl.nums[it.index] != null), pr = []; for (let x = 0; x < L.length; x++) for (let y = x + 1; y < L.length; y++) { const dn = Math.abs(cl.nums[L[y].index] - cl.nums[L[x].index]); if (dn >= 1) pr.push(Math.abs(L[y].info.locMm - L[x].info.locMm) / dn); }
@@ -752,16 +757,20 @@
     if (!S.seg) return null;
     const key = [S.frames.length, S.thickness, S.pitch, spansNow() ? 1 : 0, +$('gSpacing').value, +$('gSeries').value || 0].join('|');
     if (S._shape && S._shape.seg === S.seg && S._shape.key === key) return S._shape.v;
-    const seg = S.seg, intra = seg.intra.map((o) => (o && o.ok ? o.mask : null)), sp = spansNow(), nums = sp ? frameNums() : null, base = sp ? pitchNow() : effSpacing();
-    const zpos = nums ? nums.map((n) => (n - nums[0]) * base) : null;
-    const c = B.headCloud(intra, null, seg.w, seg.h, seg.p.pxMm, sp, effSpacing(), 2000, zpos, 0);
-    let v = null;
-    if (c.dims) { const areas = []; intra.forEach((m) => { if (m) { let a = 0; for (let i = 0; i < m.length; i++) a += m[i]; areas.push(a); } }); v = B.shapeVerdict(c.dims, areas); v.base = base; v.estimate = base * (v.factor || 1); v.spans = !!sp; }
+    const seg = S.seg, px = seg.p.pxMm, nums = spansNow() ? frameNums() : null, base = nums ? pitchNow() : effSpacing(), fr = [];
+    seg.intra.forEach((o, i) => {
+      if (!o || !o.ok) return; const m = o.mask, w = seg.w; let a = 0, x0 = 1e9, x1 = -1, y0 = 1e9, y1 = -1;
+      for (let k = 0; k < m.length; k++) if (m[k]) { a++; const x = k % w, y = (k / w) | 0; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      if (a) fr.push({ i, u: nums ? nums[i] : i, area: a, w: (x1 - x0 + 1) * px, ap: (y1 - y0 + 1) * px });
+    });
+    let v = B.fitSkull(fr);
+    if (v) { const ru = new Set(v.run); v.frames = fr.filter((f) => ru.has(f.u)); v.runIdx = new Set(v.frames.map((f) => f.i)); v.base = base; v.estimate = v.unitMm; v.factor = v.unitMm / base; v.spans = !!nums; v.px = px; }
+    else v = { coverage: 'partial', reason: 'too few slices with a skull outline' };
     S._shape = { seg, key, v }; return v;
   }
   /** Compare the spacing in use with the skull shape; when nothing reliable was printed or typed, adopt the shape-based value. */
   function shapeOptimise() {
-    const v = shapeInfo(); if (!v || v.coverage !== 'full') return v;
+    const v = shapeInfo(); if (!v || v.coverage !== 'ok') return v;
     const ratio = v.factor, fine = ratio >= 0.75 && ratio <= 1.33;
     if (fine && S.thickSrc && /^estimated: /.test(S.thickSrc) && v.spans) { // the head-height guess is circular; the measured head proportions are an independent estimate
       const t = B.snapThickness(v.estimate); if (t !== S.thickness) { S.thickness = t; S.thickSrc = 'estimated from skull shape (about ±20 %)'; $('gSpacing').value = t; if (S.geo) S.geo.src.spacing = 'per-frame: viewer image numbers × thickness estimated from skull shape'; S.shapeApplied = true; update(); updateGeoInfo(); return shapeInfo(); }
@@ -781,12 +790,12 @@
   }
   function shapeCheck() {
     const v = shapeInfo(); if (!v) return null;
-    if (v.coverage !== 'full') return { id: 'shape', status: 'na', title: 'Skull shape vs slice thickness', text: `Cannot be judged: ${v.reason}.` };
-    const r = v.factor, f = (x) => fmt(x, 2), cur = f(v.base), est = f(v.estimate), dm = v.dims;
-    const head = `Head rebuilt at ${cur} mm measures ${fmt((dm.wFrame || dm.wMm) / 10, 1)} × ${fmt((dm.apFrame || dm.apMm) / 10, 1)} × ${fmt(dm.hMm / 10, 1)} cm; the height expected from its width and length is ${fmt(v.expH / 10, 1)} cm.`;
-    if (r >= 0.75 && r <= 1.33) return { id: 'shape', status: 'ok', title: 'Skull shape agrees with the slice thickness', text: `${head} Proportions are head-like, so ${cur} mm is consistent (shape suggests ${est} mm, about ±20 %).` };
-    if (S.shapeApplied && S.thickSrc && /skull shape/.test(S.thickSrc)) return { id: 'shape', status: 'warn', title: 'Slice thickness taken from skull shape', text: `${head} No thickness was printed or entered, so it was set from the skull shape (about ±20 %). Enter the real value if you know it.` };
-    return { id: 'shape', status: 'warn', title: 'Skull shape disagrees with the slice thickness', text: `${head} That suggests about ${est} mm instead of ${cur} mm (${r < 1 ? 'the head looks stretched' : 'the head looks flattened'}). Check the thickness (or whether the series is complete or the pixel size is right); the 3D panel shows the effect.` };
+    if (v.coverage !== 'ok') return { id: 'shape', status: 'na', title: 'Skull shape vs slice thickness', text: `Cannot be judged: ${v.reason}.` };
+    const r = v.factor, f = (x) => fmt(x, 2), cur = f(v.base), est = f(v.estimate), unit = v.spans ? 'mm per image' : 'mm per kept frame';
+    const head = `A 3-D skull model (ellipsoid, ${fmt(v.W / 10, 1)} × ${fmt(v.AP / 10, 1)} × ${fmt(v.Hexp / 10, 1)} cm: width and length measured, height from head proportions) fitted to the slice outlines (fit error ${fmt(100 * v.relRmse, 0)} %) implies ${est} ${unit}; ${cur} is in use.`;
+    if (r >= 0.75 && r <= 1.33) return { id: 'shape', status: 'ok', title: 'Skull shape agrees with the slice thickness', text: `${head} They agree within the ±20 % precision of this check.` };
+    if (S.shapeApplied && S.thickSrc && /skull shape/.test(S.thickSrc)) return { id: 'shape', status: 'warn', title: 'Slice spacing taken from skull shape', text: `${head} No thickness was printed or typed, so the spacing was set from the skull shape (about ±20 %). Enter the real value if you know it.` };
+    return { id: 'shape', status: 'warn', title: 'Skull shape disagrees with the slice thickness', text: `${head} The head would look ${r < 1 ? 'stretched' : 'flattened'} at ${cur}. Check the thickness, whether the series is complete, and the pixel size; the 3D panel shows the effect.` };
   }
 
   /* ------------------------------------------------------------------- 3-D head shape (visual check of slice thickness) */
@@ -796,11 +805,24 @@
     const seg = S.seg; if (!seg || !S.masks) return null;
     const key = [S.frames.length, (S.meas && S.meas.volMl) || 0, k, spansNow() ? 1 : 0, seg.p.pxMm].join('|'); if (H3.cloud && H3.key === key) return H3.cloud;
     const base = pitchNow() || +$('gSpacing').value || effSpacing(), scale = k / base, sp = spansNow(); // preview thickness k rescales the real per-frame spacing
-    const intra = seg.intra.map((o) => (o && o.ok ? o.mask : null)), hema = S.masks.map((m, i) => (m && intra[i] && m.some((v) => v) ? m : null));
+    const sh0 = shapeInfo(), only = sh0 && sh0.runIdx; // frames outside the fitted head run (face, table, isolated mis-detections) are not drawn
+    const intra = seg.intra.map((o, i) => (o && o.ok && (!only || only.has(i)) ? o.mask : null)), hema = S.masks.map((m, i) => (m && intra[i] && m.some((v) => v) ? m : null));
     const nums = sp ? frameNums() : null, zpos = nums ? nums.map((n) => (n - nums[0]) * k) : null; // true position of each frame = image number x spacing (not cumulative spans)
-    H3.cloud = B.headCloud(intra, hema, seg.w, seg.h, seg.p.pxMm, sp ? sp.map((x) => x * scale) : null, effSpacing() * scale, 36000, zpos, zpos ? k : 0); H3.key = key;
+    H3.cloud = B.headCloud(intra, hema, seg.w, seg.h, seg.p.pxMm, sp ? sp.map((x) => x * scale) : null, effSpacing() * scale, 36000, zpos, zpos ? k : 0, true); H3.key = key;
     H3.cov = nums ? (() => { const used = nums.filter((_, i) => intra[i]), all = nums.slice().sort((a, b) => a - b); let gmax = 0; for (let i = 1; i < all.length; i++) gmax = Math.max(gmax, all[i] - all[i - 1]); return { frames: nums.length, first: all[0], last: all[all.length - 1], gmax, used: used.length }; })() : null;
     return H3.cloud;
+  }
+  function drawProfile(v, k) {
+    const c = $('h3dProf'); if (!c) return; const x = c.getContext('2d'), W = c.width, H = c.height; x.clearRect(0, 0, W, H);
+    if (!v || v.coverage !== 'ok') { x.fillStyle = '#9aa7b8'; x.font = '13px sans-serif'; x.fillText('Skull-model fit not available for this series' + (v && v.reason ? ': ' + v.reason : ''), 12, H / 2); return; }
+    const uref = v.run[0], px2 = v.px * v.px / 100, zData = (u) => (u - uref) * k, zMod = (u) => (u - uref) * v.estimate, z0 = zMod(v.u0), amax = v.amax * px2;
+    const lo = Math.min(zMod(v.u0) - v.c, zData(v.frames[0].u)), hi = Math.max(zMod(v.u0) + v.c, zData(v.frames[v.frames.length - 1].u)), L = 38, R = 10, T = 12, B2 = 24;
+    const X = (z) => L + ((z - lo) / (hi - lo)) * (W - L - R), Y = (a) => H - B2 - (a / (amax * 1.15)) * (H - B2 - T);
+    x.strokeStyle = '#2a3340'; x.lineWidth = 1; x.beginPath(); x.moveTo(L, T); x.lineTo(L, H - B2); x.lineTo(W - R, H - B2); x.stroke();
+    x.fillStyle = '#9aa7b8'; x.font = '11px sans-serif'; x.fillText('area cm²', 2, 10); x.fillText('height (mm) →', W - 90, H - 6); x.fillText(String(Math.round(amax)), 6, Y(amax) + 4); x.fillText('0', 24, H - B2 + 4);
+    x.strokeStyle = '#7fd1ae'; x.lineWidth = 2; x.beginPath(); let st = false; for (let i = 0; i <= 120; i++) { const z = z0 - v.c + (2 * v.c * i) / 120, a = amax * (1 - ((z - z0) / v.c) ** 2); if (a < 0) continue; if (!st) { x.moveTo(X(z), Y(a)); st = true; } else x.lineTo(X(z), Y(a)); } x.stroke();
+    x.fillStyle = '#ff9f5a'; v.frames.forEach((f) => { x.beginPath(); x.arc(X(zData(f.u)), Y(f.area * px2), 2.6, 0, 6.3); x.fill(); });
+    x.fillStyle = '#7fd1ae'; x.fillText('skull model', L + 8, T + 8); x.fillStyle = '#ff9f5a'; x.fillText('slices at the preview thickness', L + 90, T + 8);
   }
   function renderHead3d() {
     const box = $('head3d'); if (!box || !box.open || !S.seg) return;
@@ -812,7 +834,7 @@
     const proj = (px, py, pz) => { const X = px * cy - py * sy, Y = px * sy + py * cy; return [W / 2 + X * sc, Hh / 2 - (pz * cp + Y * sp2) * sc, Y * cp - pz * sp2]; }; // z (scroll direction) is up at pitch 0
     // ghost reference ellipsoid: three orthogonal rings, 140 x 170 x 130 mm
     x.strokeStyle = 'rgba(160,170,185,.45)'; x.lineWidth = 1;
-    const ax = [70, 85, 65]; [[0, 1], [0, 2], [1, 2]].forEach(([i, j]) => { x.beginPath(); for (let a = 0; a <= 64; a++) { const t = (a / 64) * 2 * Math.PI, v = [0, 0, 0]; v[i] = ax[i] * Math.cos(t); v[j] = ax[j] * Math.sin(t); const q = proj(v[0], v[1], v[2]); if (a) x.lineTo(q[0], q[1]); else x.moveTo(q[0], q[1]); } x.stroke(); });
+    const mv = shapeInfo(), ax = mv && mv.coverage === 'ok' ? [mv.W / 2, mv.AP / 2, mv.Hexp / 2] : [70, 85, 65]; [[0, 1], [0, 2], [1, 2]].forEach(([i, j]) => { x.beginPath(); for (let a = 0; a <= 64; a++) { const t = (a / 64) * 2 * Math.PI, v = [0, 0, 0]; v[i] = ax[i] * Math.cos(t); v[j] = ax[j] * Math.sin(t); const q = proj(v[0], v[1], v[2]); if (a) x.lineTo(q[0], q[1]); else x.moveTo(q[0], q[1]); } x.stroke(); });
     const pts = cl.pts, zr = Math.max(1, d.hMm / 2);
     for (let pass = 0; pass < 2; pass++) for (let k = 0; k < pts.length; k += 4) {
       if ((pts[k + 3] === 1) !== (pass === 1)) continue;
@@ -821,14 +843,16 @@
       if (pass === 0) { const g = Math.round(110 + 120 * dep), b = Math.round(150 + 90 * (0.5 + pts[k + 2] / (2 * zr) * 0.5)); x.fillStyle = `rgb(${g - 20},${g},${Math.min(255, b)})`; x.fillRect(q[0], q[1], 1.6, 1.6); }
       else { x.fillStyle = '#ff4d4d'; x.fillRect(q[0] - 1, q[1] - 1, 2.6, 2.6); }
     }
-    x.fillStyle = '#9aa7b8'; x.font = '12px sans-serif'; x.fillText(`W ${fmt(d.wMm, 0)} × AP ${fmt(d.apMm, 0)} × H ${fmt(d.hMm, 0)} mm  (grey outline: 140 × 170 × 130)`, 8, Hh - 8);
+    x.fillStyle = '#9aa7b8'; x.font = '12px sans-serif'; x.fillText(`W ${fmt(d.wMm, 0)} × AP ${fmt(d.apMm, 0)} × H ${fmt(d.hMm, 0)} mm  (grey outline: ${ax.map((q) => fmt(2 * q, 0)).join(' × ')})`, 8, Hh - 8);
+    drawProfile(mv, H3.t);
     const ratio = d.hMm / d.apMm, full = d.hMm >= 90;
     let verdict;
-    if (!full) verdict = 'The series covers only part of the head (height under 9 cm), so the shape cannot be judged — judge the width-to-length shape of the slices instead.';
+    if (mv && mv.coverage === 'ok') { const q = H3.t / mv.estimate; verdict = q >= 0.75 && q <= 1.33 ? `At ${fmt(H3.t, 1)} mm the slices follow the fitted skull model (model suggests ${fmt(mv.estimate, 2)} mm).` : q < 0.75 ? `At ${fmt(H3.t, 1)} mm the head is flattened against the skull model (it suggests ${fmt(mv.estimate, 2)} mm).` : `At ${fmt(H3.t, 1)} mm the head is stretched against the skull model (it suggests ${fmt(mv.estimate, 2)} mm).`; }
+    else if (!full) verdict = 'The series covers only part of the head (height under 9 cm), so the shape cannot be judged — judge the width-to-length shape of the slices instead.';
     else if (ratio < 0.55) verdict = 'Flattened compared with a typical head: the slice thickness may be too small (or the series is incomplete).';
     else if (ratio > 0.98) verdict = 'Taller than a typical head: the slice thickness may be too large.';
     else verdict = 'Proportions are head-like (height/length ' + fmt(ratio, 2) + '; typical 0.6–0.9 for a whole cavity).';
-    const sv = shapeInfo(), shTxt = sv && sv.coverage === 'full' ? ` Automatic skull-shape estimate: ${fmt(sv.estimate, 1)} mm (about ±20 %).` : '';
+    const sv = mv, shTxt = '';
     const cv = H3.cov, covTxt = cv ? ` Video shows ${cv.frames} of images ${fmt(cv.first, 0)}–${fmt(cv.last, 0)} (${fmt((100 * cv.frames) / (cv.last - cv.first + 1), 0)} %); the viewer skipped up to ${fmt(cv.gmax - 1, 0)} image(s) in a row (about ${fmt((cv.gmax - 1) * H3.t, 0)} mm). Each captured slice is drawn at its true position; faint dots are the skipped images, filled by interpolation for display only.` : '';
     $('h3dInfo').textContent = `Preview ${fmt(H3.t, 1)} mm${Math.abs(H3.t - cur) > 0.01 ? ' (report uses ' + fmt(cur, 2) + ' mm)' : ' = thickness used in the report'}. Intracranial cavity ${fmt(d.wMm / 10, 1)} × ${fmt(d.apMm / 10, 1)} × ${fmt(d.hMm / 10, 1)} cm. ${verdict} Anatomy varies about ±15 %, and slices above or below the cavity are not counted, so treat this as a sanity check, not a measurement.${shTxt}${covTxt}`;
   }

@@ -188,8 +188,10 @@
   </details>
   <div id="result"></div>
   <details class="adv" id="head3d"><summary><b>3D head shape</b> — visual check of slice thickness</summary>
-    <p class="hint">The head is rebuilt from the skull outlines at the spacing used. A correct thickness gives a head-like shape that fits the grey reference outline (a typical adult cavity, about 14 × 17 × 13 cm); too small flattens it, too large stretches it. Drag sideways to rotate. Red = haematoma.</p>
+    <p class="hint">The head is rebuilt from the skull outlines at the spacing used. A correct thickness gives a head-like shape that fits the grey outline (the fitted skull model: width and length from your slices, height from head proportions); too small flattens it, too large stretches it. Drag sideways to rotate. Red = haematoma.</p>
     <canvas id="h3dCanvas" width="640" height="460"></canvas>
+    <canvas id="h3dProf" width="640" height="190"></canvas>
+    <p class="hint">Lower plot: area of each slice against height. The curve is the fitted ellipsoidal skull model; dots are the slices at the preview thickness. They overlap only at the right thickness.</p>
     <div class="row">
       <button class="btn" data-h3="side" type="button">Side</button><button class="btn" data-h3="front" type="button">Front</button><button class="btn" data-h3="top" type="button">Top</button><button class="btn" data-h3="obl" type="button">Oblique</button>
     </div>
