@@ -129,6 +129,47 @@
     $('srcInfo').textContent = `${files.length} image(s), ${S.full.w}×${S.full.h} — used in file-name order, one image per slice.`;
     afterSource();
   }
+  /** DICOM series: real pixel size, slice positions and Hounsfield units. Rendered to the brain window (W80/L40) and fed to the same pipeline. */
+  async function loadDicom(fileList) {
+    const files = [...fileList]; if (!files.length) return; const DC = window.DICOM;
+    stopLive(); $('videoWrap').hidden = true; $('srcInfo').textContent = `Reading ${files.length} file(s)…`;
+    const items = []; let unsupported = null, skipped = 0;
+    for (let i = 0; i < files.length; i++) {
+      try { const meta = DC.parse(await files[i].arrayBuffer(), { headerOnly: true }); if (meta.ok) items.push({ file: files[i], meta }); else if (meta.unsupported) unsupported = unsupported || meta.reason; else skipped++; } catch (e) { skipped++; }
+      if (i % 25 === 24) { $('srcInfo').textContent = `Reading ${i + 1}/${files.length}…`; await tick(); }
+    }
+    const sel = DC.pickSeries(items);
+    if (sel.error) { const m = !items.length && unsupported ? DC.explain(unsupported) : 'No usable head CT series: ' + sel.error + '.'; $('srcInfo').textContent = m; toast(m); return; }
+    // head box from bone on slices through the middle of the series
+    const n = sel.items.length, mid = [0.3, 0.4, 0.5, 0.6, 0.7].map((f) => Math.min(n - 1, Math.round(f * (n - 1)))), hus = [];
+    for (const k of [...new Set(mid)]) { const s0 = DC.parse(await sel.items[k].file.arrayBuffer()); if (!s0.ok) { toast('Could not decode the pixel data: ' + s0.reason); return; } hus.push(DC.toHU(s0)); }
+    const box = DC.headBox(hus, sel.rows, sel.cols) || { x0: 0, y0: 0, x1: 1, y1: 1 };
+    const cv = document.createElement('canvas'); cv.width = sel.cols; cv.height = sel.rows; const g0 = DC.toGray(hus[hus.length >> 1], 80, 40), id = cv.getContext('2d').createImageData(sel.cols, sel.rows);
+    for (let i = 0; i < g0.length; i++) { id.data[4 * i] = id.data[4 * i + 1] = id.data[4 * i + 2] = g0[i]; id.data[4 * i + 3] = 255; } cv.getContext('2d').putImageData(id, 0, 0);
+    S.src = { type: 'dicom', name: `DICOM series, ${n} slices`, files: sel.items.map((it) => it.file) }; S.full = { w: sel.cols, h: sel.rows };
+    S.dcm = { z: sel.z, pitch: sel.pitch, thickness: sel.thickness, pxMm: sel.pxMm, spans: DC.spans(sel.z), cols: sel.cols, rows: sel.rows, crop: box, desc: sel.desc };
+    S.preview = fullCanvas(cv, sel.cols, sel.rows, 960);
+    const typed = S.userThick > 0 && sel.thickness && Math.abs(S.userThick - sel.thickness) > 0.01 ? ` The thickness you typed (${S.userThick} mm) is ignored: the DICOM header says ${fmt(sel.thickness, 2)} mm.` : '';
+    afterSource(); S.crop = Object.assign({}, box); syncSliders(); drawCrop();
+    S.thickness = sel.thickness || sel.pitch; S.thickSrc = 'DICOM header'; S.pitch = sel.pitch; S.pitchSrc = 'DICOM slice positions'; S.useSpans = true; $('gSpacing').value = fmt(sel.pitch, 2);
+    if (sel.ageYears > 0 && !$('ichAge').value) $('ichAge').value = sel.ageYears;
+    $('srcInfo').textContent = `DICOM${sel.desc ? ' “' + sel.desc + '”' : ''}: ${n} slices, ${sel.cols}×${sel.rows}, thickness ${sel.thickness ? fmt(sel.thickness, 2) : '?'} mm, slice spacing ${fmt(sel.pitch, 2)} mm, pixel ${sel.pxMm ? fmt(sel.pxMm, 3) : '?'} mm.` +
+      (sel.nSeries > 1 ? ` ${sel.nSeries - 1} other series in the selection were ignored.` : '') + (skipped ? ` ${skipped} non-DICOM file(s) skipped.` : '') + (sel.warnings.length ? ' Note: ' + sel.warnings.join('; ') + '.' : '') + typed;
+  }
+  async function extractDicom() {
+    const d = S.dcm, files = S.src.files, DC = window.DICOM, cv = document.createElement('canvas'); cv.width = d.cols; cv.height = d.rows;
+    const cx = cv.getContext('2d', { willReadFrequently: true }), id = cx.createImageData(d.cols, d.rows);
+    $('gW').value = 80; $('gL').value = 40;
+    for (let i = 0; i < files.length; i++) {
+      if (S.cancel) throw new Error('cancelled');
+      const s = DC.parse(await files[i].arrayBuffer()); if (!s.ok) throw new Error('slice ' + (i + 1) + ': ' + s.reason);
+      const g = DC.toGray(DC.toHU(s), 80, 40); for (let k = 0; k < g.length; k++) { id.data[4 * k] = id.data[4 * k + 1] = id.data[4 * k + 2] = g[k]; id.data[4 * k + 3] = 255; }
+      cx.putImageData(id, 0, 0); S.frames.push({ t: i, fileIndex: i, gray: grabGray(cv), imgNo: (d.z[i] - d.z[0]) / d.pitch });
+      progress((i + 1) / files.length, `DICOM slice ${i + 1}/${files.length}`); if (i % 4 === 3) await tick();
+    }
+    S.imgInfo = { read: files.length, dropped: 0, interpolated: 0, merged: 0, dicom: true };
+    S.thickness = d.thickness || d.pitch; S.thickSrc = 'DICOM header'; S.pitch = d.pitch; S.pitchSrc = 'DICOM slice positions'; S.useSpans = true; $('gSpacing').value = fmt(d.pitch, 2);
+  }
   let liveStream = null;
   async function startLive() {
     try {
@@ -209,6 +250,7 @@
   }
   async function autoCrop(silent) {
     const p = S.preview; if (!p) return;
+    if (S.src && S.src.type === 'dicom' && S.dcm) { if (!(silent && S.cropTouched)) { S.crop = Object.assign({}, S.dcm.crop); syncSliders(); drawCrop(); } return; } // DICOM: the skull box comes from the bone voxels
     const gen = S.cropGen = (S.cropGen || 0) + 1; // a newer request (new recording) supersedes any search still running
     const mine = S.cropBusy = (async () => {
       let box = null; const t0 = Date.now();
@@ -251,13 +293,14 @@
     $('btnExtract').disabled = true; $('btnCancel').hidden = false; computeWork(); S.frames = []; S.anchorInfo = null; S.seriesCount = null; resetResults(); status('Starting…');
     try {
       if (S.src.type === 'images') await extractImages();
+      else if (S.src.type === 'dicom') await extractDicom();
       else if (S.src.type === 'video') {
         if (S.mode === 'auto') await extractAuto(); else if (S.mode === 'default') await extractDefault();
         else { toast('Manual mode: scrub the video and press “Capture current frame as slice”.'); }
       }
     } catch (e) { console.error(e); if (e.message === 'cancelled') status('Cancelled.'); else status('Could not read slices automatically: ' + e.message + '.\nUse “Manual” (scrub the video, tap Capture on each slice) or “Choose images”.', true); }
     progress(null, ''); if (S.frames.length) status(''); $('btnExtract').disabled = false; $('btnCancel').hidden = true; afterFrames();
-    if (S.frames.length >= 2 && gmode() === 'extract' && S.src.type !== 'live' && (await ocrAvailable())) { try { await runOcr(); } catch (e) { console.error(e); } }
+    if (S.frames.length >= 2 && gmode() === 'extract' && S.src.type !== 'live' && S.src.type !== 'dicom' && (await ocrAvailable())) { try { await runOcr(); } catch (e) { console.error(e); } }
   }
   async function extractImages() {
     const files = S.src.files;
@@ -508,6 +551,7 @@
     src.spacing = mode === 'assume' ? 'assumed 5 mm' : (S.geo.src.spacing || (mode === 'extract' ? 'default 5 mm - no thickness found in the overlay' : 'entered'));
     src.win = mode === 'assume' ? 'assumed W80/L40' : (S.geo.src.win || 'entered');
     let pxMm = null;
+    if (S.dcm && S.dcm.pxMm && S.src && S.src.type === 'dicom') { const cw = (S.crop.x1 - S.crop.x0) * S.full.w; pxMm = (S.dcm.pxMm * cw) / S.W; src.px = `DICOM PixelSpacing ${S.dcm.pxMm.toFixed(3)} mm (exact)`; src.spacing = 'DICOM slice positions'; src.win = 'DICOM Hounsfield units rendered to W80/L40'; }
     const cropW = +$('gCropW').value;
     if (mode === 'manual' && cropW > 0) { pxMm = cropW / S.W; src.px = `manual (cropped image width ${cropW} mm)`; }
     if (!pxMm) {
@@ -1064,6 +1108,7 @@
     $('inRecord').onchange = (e) => e.target.files[0] && loadVideo(e.target.files[0]);
     $('inVideo').onchange = (e) => e.target.files[0] && loadVideo(e.target.files[0]);
     $('inImages').onchange = (e) => loadImages(e.target.files);
+    $('inDicom').onchange = (e) => loadDicom(e.target.files); $('inDicomDir').onchange = (e) => loadDicom(e.target.files);
     $('btnLive').onclick = startLive; $('btnLiveStop').onclick = () => { stopLive(); $('videoWrap').hidden = true; };
     $('btnLiveShot').onclick = captureCurrent;
     ['cropL', 'cropR', 'cropT', 'cropB'].forEach((i) => ($(i).oninput = onCropSlider));

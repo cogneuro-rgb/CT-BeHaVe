@@ -9,13 +9,13 @@ picks the slices, finds the skull, outlines the haematoma automatically, and rep
 your own device — no server, no upload, works offline once loaded (installable as a PWA).
 
 > ### ⚠️ Research prototype — not a medical device
-> Not clinically validated. Volumes come from *displayed grey levels* of a video, not from DICOM Hounsfield units.
+> Not clinically validated. Volumes from video come from *displayed grey levels*, not Hounsfield units; a DICOM series gives true units, pixel size and slice positions, but the segmentation is still a classical threshold method.
 > Always inspect the outline on every slice. Never use the number alone for treatment decisions.
 > See [Limitations](#limitations-read-before-trusting-a-number).
 
 ## Using it
 
-1. **Input** – 📹 *Record video* (phone camera), *Choose video* (screen recording), *Choose images*, or *Live camera*. Optionally type the **slice thickness** if you know it; blank = detect it.
+1. **Input** – 🧠 *DICOM series* / 📁 *DICOM folder* (best: exact pixel size, slice positions and Hounsfield units), 📹 *Record video* (phone camera), *Choose video* (screen recording), *Choose images*, or *Live camera*. Optionally type the **slice thickness** if you know it; blank = detect it.
 2. **⚡ Run default (auto-detect & go)** – finds the CT image, extracts the distinct slices, reads the on-screen text offline (series name/thickness, image numbers, window), checks the slice spacing against the skull shape, segments the haematoma and shows the result.
 3. **Segment & review** – scroll the slices; tap a red region to exclude it, a yellow candidate to include it; brush/eraser/grow tools; threshold options.
 4. **Result** – volume (Σ area × spacing), ABC/2 for comparison, ±5 HU sensitivity, midline shift (tap), IVH suggestion, ICH score (age + GCS), a **3D head shape** panel, **Accuracy checks**, PDF report (red outlines, lab logo), CSV, PNG.
@@ -24,6 +24,8 @@ Steps for slice extraction and for spacing / pixel size are collapsed under the 
 Tips: steady scroll, **one image per step** (arrow keys or a slow wheel) so no image is skipped, brain window, no glare, whole skull in view.
 
 ## How it works
+
+- **DICOM** – `src/dicom.js` reads uncompressed (explicit/implicit little endian) and RLE-lossless files offline; JPEG, JPEG-LS and JPEG 2000 are recognised and reported (export the series uncompressed). The head series is chosen among the selected files (scouts, bone kernels and short series are ignored), sorted along the slice normal, and rendered from Hounsfield units to the W80/L40 brain window. Pixel size, thickness and slice positions come from the header, so there is no OCR, no assumed head width and no frame dropping. Patient name, ID and birth date are never read; the age fills the ICH-score field.
 
 - **Slices** – the camera frame rate is measured; frames are grouped by an exposure-normalised signature; the sharpest of each group is kept; blurred transition frames and "Loading image…" frames are dropped.
 - **Where the CT is** – the crop box is found from 12 frames across the video (several bone thresholds, UI bars and text ignored, broken skull rings joined) and padded; drag it to adjust.
@@ -68,7 +70,7 @@ Local: `npm run serve` → <http://localhost:8080>. Offline OCR files are in `ve
 ```
 index.html  sw.js  manifest.webmanifest  icons/   PWA shell
 src/core.js   algorithms (browser + Node)         src/app.js  UI, video/camera/OCR glue
-src/pdf.js    dependency-free PDF writer          src/style.css
+src/pdf.js    dependency-free PDF writer          src/dicom.js  offline DICOM reader   src/style.css
 vendor/tesseract/   offline OCR     tests/   phantom, unit + browser tests     examples/   two synthetic clips (no patient data)
 scripts/  .github/workflows/
 ```

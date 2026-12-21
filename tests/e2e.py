@@ -161,6 +161,22 @@ with sync_playwright() as p:
     page.wait_for_function("document.querySelectorAll('#strip .th').length>0 && !document.getElementById('btnExtract').disabled", timeout=120000)
     check('playback blocked → frame-stepping fallback still extracts slices', page.evaluate('window.__BEHAVE__.frames.length') == 12, page.evaluate('window.__BEHAVE__.frames.length'))
     check('page can scroll (no scroll-lock after extraction)', page.evaluate("document.documentElement.scrollHeight > innerHeight"))
+
+    # ---- Scenario D: DICOM series (needs pydicom to write the test files; CI runs the Node reader tests regardless)
+    try:
+        import pydicom, subprocess; have_dcm = True
+    except Exception: have_dcm = False
+    if have_dcm:
+        dd = os.path.join(vd, 'dcm'); subprocess.check_call([sys.executable, os.path.join(root, 'tests', 'make_dicom.py'), dd, 'mixed'], stdout=subprocess.DEVNULL)
+        dt = json.load(open(os.path.join(dd, 'truth.json'))); dfiles = [os.path.join(dd, f) for f in os.listdir(dd) if f != 'truth.json']
+        page.fill('#ichAge', ''); page.set_input_files('#inDicom', dfiles); page.wait_for_function("document.getElementById('srcInfo').textContent.startsWith('DICOM')", timeout=60000)
+        info = page.inner_text('#srcInfo'); check('DICOM: right series chosen, scout ignored', '58 slices' in info and 'ignored' in info, info[:140])
+        page.click('#btnDefault'); page.wait_for_function("document.querySelector('#result .big')", timeout=240000); page.wait_for_timeout(1500)
+        vDcm = vol(page); print(f'      DICOM series: {vDcm:.2f} mL (truth {dt["clot_ml"]:.2f})')
+        check('DICOM volume within 15 % of truth', abs(vDcm - dt['clot_ml']) / dt['clot_ml'] < 0.15, f'{vDcm:.2f}')
+        g = page.evaluate("(()=>{const S=window.__BEHAVE__;return {px:S.seg.p.pxMm,exp:0.45*(S.crop.x1-S.crop.x0)*S.full.w/S.W,src:S.geo.resolved.src.px,spans:!!S.meas.spans,age:document.getElementById('ichAge').value}})()")
+        check('DICOM pixel size is exact (header spacing x crop / working width)', 'DICOM PixelSpacing' in g['src'] and abs(g['px'] - g['exp']) < 1e-6, g)
+        check('DICOM per-slice spans used and age prefilled', g['spans'] and g['age'] == '67', g)
     check('no JavaScript errors', not errs, errs[:3])
     # service worker registered & offline reload
     page.wait_for_timeout(1000); sw = page.evaluate("navigator.serviceWorker.getRegistration().then(r=>!!r)")
